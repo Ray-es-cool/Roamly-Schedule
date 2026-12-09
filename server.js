@@ -113,6 +113,7 @@ function incrementUserDailyMessageCount(userEmail) {
 
 const geminiApiKey = process.env.GEMINI_API_KEY?.trim();
 const foursquareApiKey = process.env.FOURSQUARE_API_KEY?.trim();
+const geminiModel = process.env.GEMINI_MODEL?.trim() || "gemini-2.0-flash";
 const ai = geminiApiKey
     ? new GoogleGenAI({ apiKey: geminiApiKey })
     : null;
@@ -243,7 +244,7 @@ async function researchPlacesForTrip(message, tripContext = {}, scheduleData = {
 
     searchableGoals.forEach(goal => {
         if (goal === "beach" || goal === "relaxing") queries.push("best beach and relaxed spots");
-        if (goal === "food") queries.push("top restaurants and local food");
+        if (goal === "food" ) queries.push("top restaurants and local food");
         if (goal === "activity") queries.push("popular activities and tours");
         if (goal === "nature") queries.push("nature parks and trails");
         if (goal === "culture") queries.push("culture and museum attractions");
@@ -484,7 +485,7 @@ async function askGemini(prompt) {
             );
 
             const response = await ai.models.generateContent({
-                model: "gemini-3.6-flash",
+                model: geminiModel,
                 contents: prompt
             });
 
@@ -560,6 +561,16 @@ app.post("/api/trips", (req, res) => {
     res.json({ success: true, trips: getUserTrips(userId) });
 });
 
+app.get("/api/health", (req, res) => {
+    res.json({
+        success: true,
+        service: "Roamly Schedule",
+        geminiConfigured: Boolean(geminiApiKey),
+        foursquareConfigured: Boolean(foursquareApiKey),
+        googleAuthConfigured: Boolean(process.env.GOOGLE_CLIENT_ID?.trim())
+    });
+});
+
 
 // ==========================================
 // ROAMLY JR.
@@ -618,49 +629,34 @@ ${message}
 
         const liveResearch = await researchPlacesForTrip(message, tripContext, scheduleData || {});
 
-        if (!ai) {
-            const fallback = buildLocalRoamlyReply(message, scheduleData || {});
-            incrementUserDailyMessageCount(normalizedEmail);
-            return res.json({
-                success: true,
-                reply: fallback.reply,
-                actions: fallback.actions,
-                research: liveResearch,
-                remainingMessages: Math.max(0, DAILY_MESSAGE_LIMIT - getUserDailyMessageCount(normalizedEmail)),
-                dailyLimit: DAILY_MESSAGE_LIMIT
-            });
-        }
-
-        const response = await askGemini(prompt);
-
-        let rawText = (response?.text || "").trim();
-
-        // Remove accidental markdown JSON fences
-        rawText = rawText
-            .replace(/^```json\s*/i, "")
-            .replace(/^```\s*/i, "")
-            .replace(/\s*```$/i, "")
-            .trim();
-
         let result;
 
-        try {
-            result = JSON.parse(rawText);
-        } catch (parseError) {
-            console.error("Gemini returned invalid JSON:", rawText);
+        if (!ai) {
+            result = buildLocalRoamlyReply(message, scheduleData || {});
+        } else {
+            try {
+                const response = await askGemini(prompt);
+                let rawText = (response?.text || "").trim();
 
-            return res.status(500).json({
-                success: false,
-                error: "Roamly Jr. returned an invalid response. Please try again."
-            });
-        }
+                rawText = rawText
+                    .replace(/^```json\s*/i, "")
+                    .replace(/^```\s*/i, "")
+                    .replace(/\s*```$/i, "")
+                    .trim();
 
-        if (!result.reply) {
-            result.reply = "I'm ready to help with your trip.";
-        }
+                result = JSON.parse(rawText);
 
-        if (!Array.isArray(result.actions)) {
-            result.actions = [];
+                if (!result.reply) {
+                    result.reply = "I'm ready to help with your trip.";
+                }
+
+                if (!Array.isArray(result.actions)) {
+                    result.actions = [];
+                }
+            } catch (geminiError) {
+                console.error("Gemini unavailable; using local Roamly fallback:", geminiError.message || geminiError);
+                result = buildLocalRoamlyReply(message, scheduleData || {});
+            }
         }
 
         const research = Array.isArray(result.research) && result.research.length
@@ -672,7 +668,7 @@ ${message}
         res.json({
             success: true,
             reply: result.reply,
-            actions: result.actions,
+            actions: Array.isArray(result.actions) ? result.actions : [],
             research,
             remainingMessages: Math.max(0, DAILY_MESSAGE_LIMIT - getUserDailyMessageCount(normalizedEmail)),
             dailyLimit: DAILY_MESSAGE_LIMIT
