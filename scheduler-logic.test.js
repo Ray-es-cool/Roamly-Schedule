@@ -7,6 +7,8 @@ import {
   inferTripPreferences,
   mergeTripPreferences,
   normalizeTripPreferences,
+  getMissingTripSetup,
+  buildTripSetupQuestion,
   assignActivityToDay,
   rankPlaces,
   buildFollowUpQuestion,
@@ -75,6 +77,35 @@ test('inferTripContext captures trip dates for a specific trip window', () => {
   assert.equal(result.stayLengthDays, 8);
 });
 
+test('inferTripContext captures direct country and common same-month date ranges', () => {
+  const result = inferTripContext('I will be in Curaçao from December 5–7, 2027.');
+
+  assert.equal(result.stayLocation, 'Curaçao');
+  assert.equal(result.tripDates.startDate, '2027-12-05');
+  assert.equal(result.tripDates.endDate, '2027-12-07');
+});
+
+test('trip setup requires country and both valid dates but not an optional purpose', () => {
+  const missing = getMissingTripSetup({ country: 'Curaçao', startDate: '2027-12-05' });
+  const complete = getMissingTripSetup({
+    country: 'Curaçao',
+    startDate: '2027-12-05',
+    endDate: '2027-12-07'
+  });
+
+  assert.deepEqual(missing.missing, ['dates']);
+  assert.deepEqual(complete.missing, []);
+  assert.deepEqual(getMissingTripSetup({ country: 'Curaçao', startDate: '2027-12-09', endDate: '2027-12-07' }).missing, ['dates']);
+});
+
+test('trip setup question asks for the missing basics and marks purpose as optional', () => {
+  const question = buildTripSetupQuestion({ country: 'Curaçao' });
+
+  assert.match(question, /arrival and departure dates/i);
+  assert.match(question, /optional/i);
+  assert.doesNotMatch(question, /which country/i);
+});
+
 test('inferTripContext recognizes local shopping requests near the user', () => {
   const result = inferTripContext('Can you show me the nearest mall from my current location?');
 
@@ -98,6 +129,12 @@ test('inferTripPreferences preserves an explicit spending limit', () => {
 
   assert.equal(preferences.budget, '$120 per day');
   assert.equal(preferences.pace, 'balanced');
+});
+
+test('inferTripPreferences captures an explicitly stated main purpose', () => {
+  const preferences = inferTripPreferences('My main reason for my stay is visiting family.');
+
+  assert.equal(preferences.purpose, 'visiting family');
 });
 
 test('mergeTripPreferences preserves existing fields and honors explicit clears', () => {

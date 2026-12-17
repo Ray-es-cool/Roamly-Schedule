@@ -12,7 +12,8 @@ import {
   buildTripCreatedGuidance,
   inferTripPreferences,
   mergeTripPreferences,
-  normalizeTripPreferences
+  normalizeTripPreferences,
+  getMissingTripSetup
 } from "./scheduler-logic.js";
 
 const KEY = "roamly_schedule_trips_v1";
@@ -1453,6 +1454,16 @@ function applyAIActions(actions) {
         break;
 
 
+      case "SET_TRIP_DATES":
+
+        if (action.startDate && action.endDate) {
+          currentTrip.startDate = action.startDate;
+          currentTrip.endDate = action.endDate;
+        }
+
+        break;
+
+
       case "SET_PREFERENCES":
 
         currentTrip.preferences = mergeTripPreferences(
@@ -1607,7 +1618,7 @@ function syncPlannerContextFromMessage(text) {
     currentTrip.endDate = context.tripDates.endDate || context.tripDates.startDate;
   }
 
-  if (context.day && context.activityGoals.length) {
+  if (!getMissingTripSetup(currentTrip).missing.length && context.day && context.activityGoals.length) {
     currentTrip.schedule = assignActivityToDay(
       currentTrip.schedule,
       context.day,

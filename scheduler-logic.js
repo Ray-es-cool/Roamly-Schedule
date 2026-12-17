@@ -77,8 +77,33 @@ function parseDateString(dateText = '') {
   };
 }
 
+function parseIsoDate(value = '') {
+  const match = String(value || '').match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if (!match) return null;
+  const date = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])));
+  if (Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== `${match[1]}-${String(match[2]).padStart(2, '0')}-${String(match[3]).padStart(2, '0')}`) return null;
+  return date.toISOString().slice(0, 10);
+}
+
 function extractTripDateRange(rawMessage = '') {
   const text = String(rawMessage || '').trim();
+  const isoMatch = text.match(/(?:from|between)\s+(\d{4}-\d{1,2}-\d{1,2})\s+(?:to|through|until|and)\s+(\d{4}-\d{1,2}-\d{1,2})/i);
+  if (isoMatch) {
+    const startDate = parseIsoDate(isoMatch[1]);
+    const endDate = parseIsoDate(isoMatch[2]);
+    if (startDate && endDate && startDate <= endDate) return { startDate, endDate };
+  }
+
+  const sameMonthMatch = text.match(/(?:from\s+)?(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\s+(\d{1,2})(?:st|nd|rd|th)?(?:,)?\s*(\d{4})?\s*(?:to|through|until|[-–])\s*(?:(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\s+)?(\d{1,2})(?:st|nd|rd|th)?(?:,)?\s*(\d{4})?/i);
+  if (sameMonthMatch) {
+    const monthStart = sameMonthMatch[1];
+    const year = sameMonthMatch[3] || sameMonthMatch[6] || new Date().getFullYear();
+    const monthEnd = sameMonthMatch[4] || monthStart;
+    const start = parseDateString(`${monthStart} ${sameMonthMatch[2]} ${year}`);
+    const end = parseDateString(`${monthEnd} ${sameMonthMatch[5]} ${sameMonthMatch[6] || year}`);
+    if (start && end && start.iso <= end.iso) return { startDate: start.iso, endDate: end.iso };
+  }
+
   const patterns = [
     /(?:from|starting\s+on|beginning\s+on)\s+(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\s+(\d{1,2})(?:,)?\s*(\d{4})?\s+(?:to|through|until|and)\s+(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\s+(\d{1,2})(?:,)?\s*(\d{4})?/i,
     /(?:between)\s+(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\s+(\d{1,2})(?:,)?\s*(\d{4})?\s+(?:and|to)\s+(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\s+(\d{1,2})(?:,)?\s*(\d{4})?/i,
@@ -101,6 +126,39 @@ function extractTripDateRange(rawMessage = '') {
   }
 
   return null;
+}
+
+export function getMissingTripSetup(trip = {}, messageContext = {}) {
+  const country = String(
+    messageContext.stayLocation || trip.country || trip.homePoint?.country || ''
+  ).trim();
+  const startDate = parseIsoDate(messageContext.tripDates?.startDate || trip.startDate || '');
+  const endDate = parseIsoDate(messageContext.tripDates?.endDate || trip.endDate || '');
+  const missing = [];
+
+  if (!country) missing.push('country');
+  if (!startDate || !endDate || startDate > endDate) missing.push('dates');
+
+  return { country, startDate: startDate || '', endDate: endDate || '', missing };
+}
+
+export function buildTripSetupQuestion(trip = {}, messageContext = {}) {
+  const setup = getMissingTripSetup(trip, messageContext);
+  const savedCountry = setup.country ? `I have ${setup.country} as your country` : '';
+  const savedDates = setup.startDate && setup.endDate
+    ? `I have your stay as ${setup.startDate} to ${setup.endDate}`
+    : '';
+  const recap = [savedCountry, savedDates].join(' and ');
+  const missingAsk = [];
+
+  if (setup.missing.includes('country')) missingAsk.push('which country you’ll be staying in');
+  if (setup.missing.includes('dates')) missingAsk.push('your exact arrival and departure dates');
+
+  const ask = missingAsk.length === 2
+    ? 'which country you’ll be staying in and your exact arrival and departure dates'
+    : missingAsk[0];
+
+  return `${recap ? `${recap}. ` : ''}Before I look up places or start building a schedule, please tell me ${ask}. You can give both in one message, for example: “Curaçao, December 5–7, 2027.” Your main reason for staying—such as vacation, work, or visiting family—is optional, but I can use it to tailor the plan.`;
 }
 
 function findMatchingTag(text, tags) {
@@ -142,6 +200,7 @@ function getActivityGoals(text) {
 }
 
 const EMPTY_TRIP_PREFERENCES = {
+  purpose: '',
   pace: '',
   budget: '',
   accessibilityNeeds: [],
@@ -156,7 +215,7 @@ export function normalizeTripPreferences(preferences = {}) {
     : {};
   const normalized = { ...EMPTY_TRIP_PREFERENCES };
 
-  for (const field of ['pace', 'budget']) {
+  for (const field of ['purpose', 'pace', 'budget']) {
     if (typeof source[field] === 'string') normalized[field] = source[field].trim().slice(0, 160);
   }
 
@@ -176,7 +235,7 @@ export function mergeTripPreferences(current = {}, updates = {}, replaceFields =
   const patch = updates && typeof updates === 'object' && !Array.isArray(updates) ? updates : {};
   const replace = new Set(Array.isArray(replaceFields) ? replaceFields : []);
 
-  for (const field of ['pace', 'budget']) {
+  for (const field of ['purpose', 'pace', 'budget']) {
     if (typeof patch[field] === 'string') merged[field] = patch[field].trim().slice(0, 160);
   }
 
@@ -198,6 +257,15 @@ export function inferTripPreferences(message = '') {
   const raw = String(message || '').trim();
   const text = normalizeText(raw);
   const preferences = {};
+
+  const purposeMatch = raw.match(/(?:my\s+)?(?:main\s+)?(?:reason|purpose|objective|goal)(?:\s+for\s+(?:my\s+)?stay)?\s+is\s+([^.;\n]+)/i)
+    || raw.match(/\b(?:i am|i'm|i will be|i’ll be|i'll be)\s+(?:there\s+)?for\s+([^.;\n]+)/i);
+  if (purposeMatch) {
+    preferences.purpose = purposeMatch[1]
+      .replace(/\s+(?:and|but)\s+(?:i|we)\b.*$/i, '')
+      .trim()
+      .slice(0, 160);
+  }
 
   if (/\b(relaxed|relaxing|laid[- ]back|easygoing|unhurried|slow[- ]paced|slow pace)\b/.test(text)) {
     preferences.pace = 'relaxed';
@@ -273,14 +341,20 @@ export function inferTripContext(message = '') {
 
   const hotelPattern = /(?:staying at|stay at|stay in|hotel|lodging|booking|booked|room at)\s+(?:the\s+)?([A-Za-z0-9][A-Za-z0-9 .'-]{0,30}?)(?=\s+(?:in|near|around|at)\s+[A-Za-z]|\s+(?:for|and|with|but|on|from|to)\b|$)/i;
   const stayLocationPattern = /(?:staying at|stay at|stay in|hotel|lodging|booking|booked|room at)[A-Za-z0-9 .'-]*?(?:in|near|around|at)\s+(?:the\s+)?([A-Za-z][A-Za-z .'-]{1,40}?)(?=\s+(?:for|and|with|but|on|from|to)\b|$)/i;
+  const directCountryPattern = /\b(?:country|destination)\s*(?:is|:)\s*(?:the\s+)?([\p{L}][\p{L} .'-]{1,40}?)(?=\s+(?:from|between|for|and|with|on)\b|[,.;!?]|$)/iu;
+  const travelToPattern = /\b(?:visiting|visit|travel(?:ing)?\s+to|going\s+to|headed\s+to)\s+(?:the\s+)?([\p{L}][\p{L} .'-]{1,40}?)(?=\s+(?:from|between|for|and|with|on)\b|[,.;!?]|$)/iu;
+  const directInCountryPattern = /\bin\s+(?:the\s+)?([\p{L}][\p{L} .'-]{1,40}?)(?=\s+(?:from|between|for|and|with|on|starting|beginning)\b|[,.;!?]|$)/iu;
   const hotelMatch = rawMessage.match(hotelPattern);
   const stayLocationMatch = rawMessage.match(stayLocationPattern);
+  const directCountryMatch = rawMessage.match(directCountryPattern)
+    || rawMessage.match(travelToPattern)
+    || rawMessage.match(directInCountryPattern);
   const stayLengthMatch = rawMessage.match(/for\s+(\d+)\s+(?:days?|nights?)|staying\s+(\d+)\s+(?:days?|nights?)|trip\s+is\s+(\d+)\s+(?:days?|nights?)/i);
   const dayMatch = Object.entries(DAY_ALIASES).find(([key]) => text.includes(key));
   const tripDates = extractTripDateRange(rawMessage);
 
   let hotel = hotelMatch ? hotelMatch[1].replace(/\s+/g, ' ').trim() : '';
-  let stayLocation = stayLocationMatch ? stayLocationMatch[1].replace(/\s+/g, ' ').trim() : '';
+  let stayLocation = (stayLocationMatch?.[1] || directCountryMatch?.[1] || '').replace(/\s+/g, ' ').trim();
 
   if (stayLocation) {
     const locationMatch = stayLocation.match(/(?:in|near|around|at)\s+(.*)$/i);
@@ -430,6 +504,7 @@ export function buildPersonalizedTripNudge(trip = {}, activityGoals = []) {
     ? ` You already have ${destinations.length} destination${destinations.length === 1 ? '' : 's'} saved, so we can build on those instead of starting over.`
     : ' I don’t have any specific stops saved yet, so I can help you build the plan from the ground up.';
   const preferenceNotes = [
+    preferences.purpose ? `purpose: ${preferences.purpose}` : '',
     preferences.pace ? `${preferences.pace} pace` : '',
     preferences.budget ? `${preferences.budget} budget` : '',
     ...preferences.accessibilityNeeds,

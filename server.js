@@ -13,7 +13,9 @@ import {
     buildPersonalizedTripNudge,
     inferTripPreferences,
     mergeTripPreferences,
-    buildSmartSchedulePlan
+    buildSmartSchedulePlan,
+    getMissingTripSetup,
+    buildTripSetupQuestion
 } from "./scheduler-logic.js";
 
 dotenv.config({ override: true });
@@ -496,6 +498,8 @@ You can set the hotel and country, store trip dates, add or remove destinations,
 
 Keep the current trip as persistent memory. Ask for missing stay location, stay length, and trip goals before adding broad destinations. Never claim a live distance or rating unless it came from live research.
 
+Do not search, recommend specific places, or make itinerary changes until both the destination country and exact trip start and end dates are present in CURRENT COMPLETE TRIP DATA or explicitly supplied in the current request. The main purpose of the stay is optional. If the required country or either date is missing, ask for only the missing setup information and return no planning, destination, or research actions.
+
 Make replies feel like a thoughtful travel planner, not a status notification. Use the user's saved trip details and preferences directly, acknowledge what is already planned, and do not ask for information they have already provided. For ordinary replies, give a useful explanation in 3–5 complete sentences: explain what you understood or changed, why it helps their trip, and suggest one practical next step. When trip details are incomplete, ask one focused question and offer a few clear preference examples (pace, interests, budget, accessibility, dietary needs, or must-sees) without making the user answer an overwhelming checklist. When a user gives any of these preferences, return a SET_PREFERENCES action so it is saved to this trip and used in future recommendations and planning. Only store preferences the user explicitly states; use replaceFields to replace a listed preference array and an empty array to clear it when explicitly requested. A preference statement alone is not a request to add a destination or schedule an activity; make plan changes only when the user explicitly asks. Use the user's pace to shape itinerary density and spacing: relaxed means no more than one planned stop per day, balanced means up to two, and packed means up to three. Use budget, dietary, accessibility, and must-see preferences to refine live place searches where possible. Do not claim a place meets an accessibility, dietary, or budget constraint unless the research data verifies it; say when a match cannot be confirmed. Be warm, specific, and honest; do not invent personal preferences, venues, opening hours, ratings, distances, or travel facts.
 
 Reply conversationally and return ONLY valid JSON with this shape:
@@ -503,6 +507,7 @@ Reply conversationally and return ONLY valid JSON with this shape:
 
 Supported actions:
 SET_HOTEL {"type":"SET_HOTEL","hotel":"Name","country":"Location"}
+SET_TRIP_DATES {"type":"SET_TRIP_DATES","startDate":"YYYY-MM-DD","endDate":"YYYY-MM-DD"}
 SET_PREFERENCES {"type":"SET_PREFERENCES","preferences":{"pace":"relaxed|balanced|packed","budget":"budget or amount","accessibilityNeeds":[],"dietaryNeeds":[],"mustSeePlaces":[],"interests":[]},"replaceFields":[]}
 ADD_DESTINATION {"type":"ADD_DESTINATION","destination":{"name":"Place","location":"Location","category":"place"}}
 REMOVE_DESTINATION {"type":"REMOVE_DESTINATION","name":"Place"}
@@ -655,6 +660,41 @@ app.post("/api/roamly-jr", async (req, res) => {
 
         const tripContext = inferTripContext(message);
         const preferenceUpdates = inferTripPreferences(message);
+        const tripSetup = getMissingTripSetup(scheduleData || {}, tripContext);
+
+        if (tripSetup.missing.length) {
+            const actions = [];
+            const savedHotel = scheduleData?.hotel || scheduleData?.homePoint?.hotel || '';
+
+            if (tripContext.stayLocation) {
+                actions.push({
+                    type: 'SET_HOTEL',
+                    hotel: tripContext.hotel || savedHotel,
+                    country: tripContext.stayLocation
+                });
+            }
+            if (tripSetup.startDate && tripSetup.endDate) {
+                actions.push({
+                    type: 'SET_TRIP_DATES',
+                    startDate: tripSetup.startDate,
+                    endDate: tripSetup.endDate
+                });
+            }
+            if (preferenceUpdates.purpose) {
+                actions.push({ type: 'SET_PREFERENCES', preferences: { purpose: preferenceUpdates.purpose } });
+            }
+
+            incrementUserDailyMessageCount(normalizedEmail);
+            return res.json({
+                success: true,
+                reply: buildTripSetupQuestion(scheduleData || {}, tripContext),
+                actions,
+                research: [],
+                remainingMessages: Math.max(0, DAILY_MESSAGE_LIMIT - getUserDailyMessageCount(normalizedEmail)),
+                dailyLimit: DAILY_MESSAGE_LIMIT
+            });
+        }
+
         const followUp = buildFollowUpQuestion({
             hotel: scheduleData?.hotel || tripContext.hotel,
             stayLocation: scheduleData?.country || tripContext.stayLocation,
