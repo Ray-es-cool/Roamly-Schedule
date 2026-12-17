@@ -141,6 +141,132 @@ function getActivityGoals(text) {
   return Array.from(new Set(goals));
 }
 
+const EMPTY_TRIP_PREFERENCES = {
+  pace: '',
+  budget: '',
+  accessibilityNeeds: [],
+  dietaryNeeds: [],
+  mustSeePlaces: [],
+  interests: []
+};
+
+export function normalizeTripPreferences(preferences = {}) {
+  const source = preferences && typeof preferences === 'object' && !Array.isArray(preferences)
+    ? preferences
+    : {};
+  const normalized = { ...EMPTY_TRIP_PREFERENCES };
+
+  for (const field of ['pace', 'budget']) {
+    if (typeof source[field] === 'string') normalized[field] = source[field].trim().slice(0, 160);
+  }
+
+  for (const field of ['accessibilityNeeds', 'dietaryNeeds', 'mustSeePlaces', 'interests']) {
+    const values = Array.isArray(source[field]) ? source[field] : [];
+    normalized[field] = [...new Set(values
+      .filter(value => typeof value === 'string')
+      .map(value => value.trim().slice(0, 160))
+      .filter(Boolean))].slice(0, 20);
+  }
+
+  return normalized;
+}
+
+export function mergeTripPreferences(current = {}, updates = {}, replaceFields = []) {
+  const merged = normalizeTripPreferences(current);
+  const patch = updates && typeof updates === 'object' && !Array.isArray(updates) ? updates : {};
+  const replace = new Set(Array.isArray(replaceFields) ? replaceFields : []);
+
+  for (const field of ['pace', 'budget']) {
+    if (typeof patch[field] === 'string') merged[field] = patch[field].trim().slice(0, 160);
+  }
+
+  for (const field of ['accessibilityNeeds', 'dietaryNeeds', 'mustSeePlaces', 'interests']) {
+    if (!Array.isArray(patch[field])) continue;
+    const values = patch[field]
+      .filter(value => typeof value === 'string')
+      .map(value => value.trim().slice(0, 160))
+      .filter(Boolean);
+    merged[field] = replace.has(field) || values.length === 0
+      ? [...new Set(values)].slice(0, 20)
+      : [...new Set([...merged[field], ...values])].slice(0, 20);
+  }
+
+  return merged;
+}
+
+export function inferTripPreferences(message = '') {
+  const raw = String(message || '').trim();
+  const text = normalizeText(raw);
+  const preferences = {};
+
+  if (/\b(relaxed|relaxing|laid[- ]back|easygoing|unhurried|slow[- ]paced|slow pace)\b/.test(text)) {
+    preferences.pace = 'relaxed';
+  } else if (/\b(balanced|moderate pace|not too busy)\b/.test(text)) {
+    preferences.pace = 'balanced';
+  } else if (/\b(packed|busy|fast[- ]paced|see as much as possible|full itinerary)\b/.test(text)) {
+    preferences.pace = 'packed';
+  }
+
+  const budgetLimit = raw.match(/\b(?:(?:spending|spend)\s+)?(?:under|below|up to|around|about)\s+[$€£]?\s*\d[\d,.]*(?:\s*(?:per day|a day|daily|per person|total))?/i);
+  const statedBudget = raw.match(/\b(?:my\s+)?budget\s+(?:is|of)\s+[$€£]?\s*\d[\d,.]*(?:\s*(?:per day|a day|daily|per person|total))?/i);
+  if (budgetLimit || statedBudget) {
+    preferences.budget = (budgetLimit?.[0] || statedBudget?.[0] || '')
+      .replace(/^my\s+budget\s+(?:is|of)\s*/i, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+  } else if (/\b(budget[- ]friendly|budget[- ]conscious|cheap|affordable|low[- ]cost)\b/.test(text)) {
+    preferences.budget = 'budget-conscious';
+  } else if (/\b(luxury|luxurious|upscale|splurge)\b/.test(text)) {
+    preferences.budget = 'upscale';
+  } else if (/\b(mid[- ]range|moderate budget)\b/.test(text)) {
+    preferences.budget = 'mid-range';
+  }
+
+  const accessibilityTerms = [
+    [/\bwheel ?chair(?: user| accessible| access)?\b/, 'wheelchair access'],
+    [/\b(step[- ]free|no stairs|avoid stairs)\b/, 'step-free routes'],
+    [/\b(limited mobility|mobility impairment|mobility friendly)\b/, 'mobility-friendly options'],
+    [/\b(low[- ]sensory|sensory friendly|sensory-friendly)\b/, 'sensory-friendly options'],
+    [/\b(hearing impaired|deaf|hearing access)\b/, 'hearing accessibility'],
+    [/\b(vision impaired|visually impaired|blind|visual access)\b/, 'visual accessibility']
+  ];
+  const accessibilityNeeds = accessibilityTerms
+    .filter(([pattern]) => pattern.test(text))
+    .map(([, label]) => label);
+  if (accessibilityNeeds.length) preferences.accessibilityNeeds = accessibilityNeeds;
+  else if (/\b(no|without) (?:special )?accessibility needs\b/.test(text)) preferences.accessibilityNeeds = [];
+
+  const dietaryTerms = [
+    [/\bvegan\b/, 'vegan'],
+    [/\bvegetarian\b/, 'vegetarian'],
+    [/\bgluten[- ]free|celiac|coeliac\b/, 'gluten-free'],
+    [/\bdairy[- ]free|lactose intolerant\b/, 'dairy-free'],
+    [/\bhalal\b/, 'halal'],
+    [/\bkosher\b/, 'kosher'],
+    [/\bpescatarian\b/, 'pescatarian'],
+    [/\b(?:peanut|tree nut|shellfish|seafood|egg) allerg(?:y|ic)\b/, 'food allergy noted']
+  ];
+  const dietaryNeeds = dietaryTerms
+    .filter(([pattern]) => pattern.test(text))
+    .map(([, label]) => label);
+  if (dietaryNeeds.length) preferences.dietaryNeeds = dietaryNeeds;
+  else if (/\b(no|without) (?:dietary )?restrictions\b|\bi eat anything\b/.test(text)) preferences.dietaryNeeds = [];
+
+  const mustSeeMatch = raw.match(/(?:must[- ]see|must visit|can't miss|cannot miss|want to (?:see|visit))\s+([^.;\n]+)/i);
+  if (mustSeeMatch) {
+    const places = mustSeeMatch[1]
+      .split(/\s+(?:and then|but|because|so)\s+/i)
+      .map(place => place.replace(/^[\s,:-]+|[\s,:-]+$/g, '').slice(0, 160))
+      .filter(Boolean);
+    if (places.length) preferences.mustSeePlaces = places;
+  }
+
+  const interests = getActivityGoals(text);
+  if (interests.length) preferences.interests = interests;
+
+  return preferences;
+}
+
 export function inferTripContext(message = '') {
   const rawMessage = String(message || '').trim();
   const text = normalizeText(rawMessage);
@@ -283,6 +409,53 @@ export function summarizeTripMemory(memoryEntries = []) {
   return text;
 }
 
+export function buildPersonalizedTripNudge(trip = {}, activityGoals = []) {
+  const destination = trip.country || trip.homePoint?.country || '';
+  const hotel = trip.hotel || trip.homePoint?.hotel || '';
+  const tripName = trip.name || '';
+  const dates = trip.startDate && trip.endDate
+    ? `${trip.startDate} to ${trip.endDate}`
+    : '';
+  const destinations = Array.isArray(trip.destinations) ? trip.destinations : [];
+  const goals = Array.isArray(activityGoals) && activityGoals.length
+    ? activityGoals
+    : (Array.isArray(trip.preferences?.interests) ? trip.preferences.interests : []);
+  const preferences = normalizeTripPreferences(trip.preferences);
+  const tripLabel = tripName ? `${tripName}${destination ? ` in ${destination}` : ''}` : destination;
+
+  const recap = tripLabel
+    ? `I’ve got ${tripLabel} saved${hotel ? `, with ${hotel} as your home base` : ''}${dates ? ` from ${dates}` : ''}.`
+    : `I’m ready to help shape your trip${hotel ? ` around ${hotel}` : ''}${dates ? ` from ${dates}` : ''}.`;
+  const progress = destinations.length
+    ? ` You already have ${destinations.length} destination${destinations.length === 1 ? '' : 's'} saved, so we can build on those instead of starting over.`
+    : ' I don’t have any specific stops saved yet, so I can help you build the plan from the ground up.';
+  const preferenceNotes = [
+    preferences.pace ? `${preferences.pace} pace` : '',
+    preferences.budget ? `${preferences.budget} budget` : '',
+    ...preferences.accessibilityNeeds,
+    ...preferences.dietaryNeeds,
+    ...preferences.mustSeePlaces.map(place => `must-see: ${place}`)
+  ].filter(Boolean);
+  const knownGoals = [
+    goals.length ? `interests: ${goals.join(', ')}` : '',
+    preferenceNotes.length ? `preferences: ${preferenceNotes.join(', ')}` : ''
+  ].filter(Boolean).join('; ');
+  const knownPreferences = knownGoals ? ` I’ll plan around your ${knownGoals}.` : '';
+  const missing = [];
+
+  if (!dates) missing.push('your dates or how many days you’ll be there');
+  if (!goals.length) missing.push('the kind of trip you want');
+
+  const nextStep = missing.length
+    ? ` To make the recommendations fit you, I still need ${missing.join(' and ')}. You can also share a relaxed, balanced, or packed pace, your budget, accessibility or dietary needs, and any must-see places; I’ll remember those for this trip and use them when suggesting places and organizing your schedule.`
+    : ' What would help most next: finding places that match your interests, arranging your saved stops into a day-by-day plan, or adjusting the pace of the trip?';
+  const examples = !goals.length
+    ? ' For example, tell me whether you’re most interested in beaches and downtime, local food, nature and adventure, culture, or a mix.'
+    : '';
+
+  return `${recap}${progress}${knownPreferences}${nextStep}${examples}`;
+}
+
 export function buildGoogleMapsUrl(name = '', location = '') {
   const query = [name, location].filter(Boolean).join(' ');
   const encoded = encodeURIComponent(query || 'travel destination').replace(/%20/g, '+');
@@ -418,7 +591,10 @@ export function buildTimeAwareDaySummary(entries = []) {
 export function buildSmartSchedulePlan(tripContext = {}, destinations = []) {
   const startDate = tripContext.startDate || tripContext.tripDates?.startDate;
   const endDate = tripContext.endDate || tripContext.tripDates?.endDate;
-  const goals = Array.isArray(tripContext.activityGoals) ? tripContext.activityGoals : [];
+  const preferences = normalizeTripPreferences(tripContext.preferences);
+  const goals = Array.isArray(tripContext.activityGoals) && tripContext.activityGoals.length
+    ? tripContext.activityGoals
+    : preferences.interests;
 
   if (!startDate || !endDate || !Array.isArray(destinations) || !destinations.length) {
     return [];
@@ -427,6 +603,7 @@ export function buildSmartSchedulePlan(tripContext = {}, destinations = []) {
   const start = new Date(`${startDate}T12:00:00`);
   const end = new Date(`${endDate}T12:00:00`);
   const totalDays = Math.max(1, Math.round((end - start) / 86400000) + 1);
+  const activitiesPerDay = preferences.pace === 'relaxed' ? 1 : preferences.pace === 'packed' ? 3 : 2;
 
   const scored = destinations
     .map((destination, index) => {
@@ -457,7 +634,7 @@ export function buildSmartSchedulePlan(tripContext = {}, destinations = []) {
   const plan = [];
 
   scored.forEach((destination, index) => {
-    const offset = index % totalDays;
+    const offset = Math.floor(index / activitiesPerDay) % totalDays;
     const date = new Date(start);
     date.setDate(start.getDate() + offset);
 
@@ -466,6 +643,7 @@ export function buildSmartSchedulePlan(tripContext = {}, destinations = []) {
     plan.push({
       name: destination.name,
       date: isoDate,
+      time: activitiesPerDay === 1 ? '10:00' : (index % activitiesPerDay === 0 ? '10:00' : activitiesPerDay === 3 && index % activitiesPerDay === 2 ? '16:00' : '14:00'),
       category: destination.category || 'place',
       location: destination.location || '',
       travelMinutes: destination.travelMinutes,
@@ -473,7 +651,7 @@ export function buildSmartSchedulePlan(tripContext = {}, destinations = []) {
     });
   });
 
-  return plan.slice(0, Math.min(plan.length, totalDays));
+  return plan.slice(0, Math.min(plan.length, totalDays * activitiesPerDay));
 }
 
 export function getMatchingDatesForDayName(dayName, tripContext = {}) {

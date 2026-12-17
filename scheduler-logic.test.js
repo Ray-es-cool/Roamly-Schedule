@@ -4,6 +4,9 @@ import fs from 'node:fs';
 
 import {
   inferTripContext,
+  inferTripPreferences,
+  mergeTripPreferences,
+  normalizeTripPreferences,
   assignActivityToDay,
   rankPlaces,
   buildFollowUpQuestion,
@@ -14,6 +17,7 @@ import {
   buildGoogleMapsUrl,
   buildDepartureReminder,
   buildTripManagementPrompt,
+  buildPersonalizedTripNudge,
   normalizeScheduleEntry,
   buildTimeAwareDaySummary,
   buildRoamlyJrWelcomeSequence,
@@ -77,6 +81,42 @@ test('inferTripContext recognizes local shopping requests near the user', () => 
   assert.ok(result.activityGoals.includes('shopping'));
 });
 
+test('inferTripPreferences captures explicit trip pace, budget, access, diet, and must-sees', () => {
+  const preferences = inferTripPreferences(
+    'I want a relaxed, budget-friendly trip, wheelchair access, vegan meals, and must-see the Blue Lagoon.'
+  );
+
+  assert.equal(preferences.pace, 'relaxed');
+  assert.equal(preferences.budget, 'budget-conscious');
+  assert.deepEqual(preferences.accessibilityNeeds, ['wheelchair access']);
+  assert.deepEqual(preferences.dietaryNeeds, ['vegan']);
+  assert.deepEqual(preferences.mustSeePlaces, ['the Blue Lagoon']);
+});
+
+test('inferTripPreferences preserves an explicit spending limit', () => {
+  const preferences = inferTripPreferences('My budget is $120 per day and I prefer a balanced pace.');
+
+  assert.equal(preferences.budget, '$120 per day');
+  assert.equal(preferences.pace, 'balanced');
+});
+
+test('mergeTripPreferences preserves existing fields and honors explicit clears', () => {
+  const merged = mergeTripPreferences({
+    pace: 'relaxed',
+    dietaryNeeds: ['vegan'],
+    mustSeePlaces: ['Blue Lagoon']
+  }, {
+    budget: 'budget-conscious',
+    dietaryNeeds: []
+  });
+
+  assert.equal(merged.pace, 'relaxed');
+  assert.equal(merged.budget, 'budget-conscious');
+  assert.deepEqual(merged.dietaryNeeds, []);
+  assert.deepEqual(merged.mustSeePlaces, ['Blue Lagoon']);
+  assert.deepEqual(normalizeTripPreferences(null).accessibilityNeeds, []);
+});
+
 test('buildFollowUpQuestion asks for stay and trip goals when missing context', () => {
   const question = buildFollowUpQuestion({});
 
@@ -102,6 +142,23 @@ test('buildSmartSchedulePlan picks the best dates inside the trip window', () =>
   assert.ok(plan.some(item => item.reason && item.reason.toLowerCase().includes('travel')));
 });
 
+test('buildSmartSchedulePlan respects relaxed and packed trip pacing', () => {
+  const destinations = [
+    { name: 'Beach', category: 'beach' },
+    { name: 'Market', category: 'food' },
+    { name: 'Garden', category: 'nature' },
+    { name: 'Museum', category: 'culture' }
+  ];
+  const trip = { startDate: '2026-01-10', endDate: '2026-01-10' };
+
+  const relaxed = buildSmartSchedulePlan({ ...trip, preferences: { pace: 'relaxed' } }, destinations);
+  const packed = buildSmartSchedulePlan({ ...trip, preferences: { pace: 'packed' } }, destinations);
+
+  assert.equal(relaxed.length, 1);
+  assert.equal(packed.length, 3);
+  assert.deepEqual(packed.map(item => item.time), ['10:00', '14:00', '16:00']);
+});
+
 test('summarizeTripMemory keeps a compact recall snapshot', () => {
   const summary = summarizeTripMemory([
     { text: 'Marriott in Guyana from Jan 10 to Jan 17', type: 'trip' },
@@ -111,6 +168,55 @@ test('summarizeTripMemory keeps a compact recall snapshot', () => {
   assert.match(summary, /Marriott/i);
   assert.match(summary, /beach/i);
   assert.match(summary, /Guyana/i);
+});
+
+test('buildPersonalizedTripNudge uses saved trip context and asks for useful preferences', () => {
+  const reply = buildPersonalizedTripNudge({ country: 'Curaçao' });
+
+  assert.match(reply, /Curaçao/i);
+  assert.match(reply, /home base|saved/i);
+  assert.match(reply, /dates|days/i);
+  assert.match(reply, /beaches|local food|nature/i);
+  assert.match(reply, /budget|accessibility|dietary/i);
+  assert.ok(reply.length > 200);
+});
+
+test('buildPersonalizedTripNudge recognizes existing dates, interests, and destinations', () => {
+  const reply = buildPersonalizedTripNudge({
+    name: 'Island Escape',
+    country: 'Curaçao',
+    hotel: 'Beachside Hotel',
+    startDate: '2027-02-01',
+    endDate: '2027-02-05',
+    destinations: [{ name: 'Mambo Beach' }]
+  }, ['beach', 'food']);
+
+  assert.match(reply, /Island Escape/i);
+  assert.match(reply, /Beachside Hotel/i);
+  assert.match(reply, /2027-02-01 to 2027-02-05/i);
+  assert.match(reply, /1 destination/i);
+  assert.match(reply, /beach, food/i);
+  assert.doesNotMatch(reply, /I still need your dates/i);
+});
+
+test('buildPersonalizedTripNudge recalls saved traveler preferences', () => {
+  const reply = buildPersonalizedTripNudge({
+    country: 'Curaçao',
+    preferences: {
+      pace: 'relaxed',
+      budget: 'budget-conscious',
+      accessibilityNeeds: ['step-free routes'],
+      dietaryNeeds: ['vegan'],
+      mustSeePlaces: ['Blue Lagoon'],
+      interests: ['beach']
+    }
+  });
+
+  assert.match(reply, /relaxed pace/i);
+  assert.match(reply, /budget-conscious budget/i);
+  assert.match(reply, /step-free routes/i);
+  assert.match(reply, /vegan/i);
+  assert.match(reply, /Blue Lagoon/i);
 });
 
 test('resolveTripDayKey maps weekday names to the correct date inside the trip window', () => {

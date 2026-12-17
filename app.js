@@ -9,7 +9,10 @@ import {
   normalizeScheduleEntry,
   buildTimeAwareDaySummary,
   buildRoamlyJrWelcomeSequence,
-  buildTripCreatedGuidance
+  buildTripCreatedGuidance,
+  inferTripPreferences,
+  mergeTripPreferences,
+  normalizeTripPreferences
 } from "./scheduler-logic.js";
 
 const KEY = "roamly_schedule_trips_v1";
@@ -787,6 +790,7 @@ function createTrip() {
     startDate: "",
     endDate: "",
     stayLengthDays: undefined,
+    preferences: normalizeTripPreferences(),
 
     destinations: [],
     chatHistory: [],
@@ -885,6 +889,8 @@ function formatTripDateRange(trip = currentTrip) {
 
 function ensureTripStructure() {
   if (!currentTrip) return;
+
+  currentTrip.preferences = normalizeTripPreferences(currentTrip.preferences);
 
   if (!currentTrip.userLocation) {
     currentTrip.userLocation = null;
@@ -1447,6 +1453,17 @@ function applyAIActions(actions) {
         break;
 
 
+      case "SET_PREFERENCES":
+
+        currentTrip.preferences = mergeTripPreferences(
+          currentTrip.preferences,
+          action.preferences,
+          action.replaceFields
+        );
+
+        break;
+
+
       case "ADD_DESTINATION":
 
         if (action.destination && action.destination.name) {
@@ -1563,6 +1580,11 @@ function syncPlannerContextFromMessage(text) {
   ensureTripStructure();
 
   const context = inferTripContext(text);
+  const preferenceUpdates = inferTripPreferences(text);
+
+  if (Object.keys(preferenceUpdates).length) {
+    currentTrip.preferences = mergeTripPreferences(currentTrip.preferences, preferenceUpdates);
+  }
 
   if (context.hotel) {
     currentTrip.hotel = context.hotel;

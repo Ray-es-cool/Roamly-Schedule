@@ -9,7 +9,11 @@ import {
     inferTripContext,
     buildFollowUpQuestion,
     assignActivityToDay,
-    rankPlaces
+    rankPlaces,
+    buildPersonalizedTripNudge,
+    inferTripPreferences,
+    mergeTripPreferences,
+    buildSmartSchedulePlan
 } from "./scheduler-logic.js";
 
 dotenv.config({ override: true });
@@ -194,14 +198,18 @@ async function searchFoursquarePlaces(query, location = "", coordinates = null) 
             const ratingText = rating !== null
                 ? `Rated ${rating.toFixed(1)} by travelers.`
                 : "Popular local option.";
-            const summary = [ratingText, tipsText, `This ${placeName} is well suited for ${queryText}.`].filter(Boolean).join(" ").trim();
+            const summary = [
+                ratingText,
+                tipsText,
+                `It appeared in the search for ${queryText}. Confirm dietary, accessibility, and pricing details with the venue before relying on them.`
+            ].filter(Boolean).join(" ").trim();
 
             enriched.push({
                 name: placeName,
                 location: address,
                 category,
-                summary: summary || `This place is a strong fit for your trip around ${address}.`,
-                why_it_matches: `This option matches your ${queryText} goals and fits the travel style you described.`
+                summary,
+                why_it_matches: `It was returned for your search for ${queryText}; the listing does not independently confirm every preference.`
             });
         }
 
@@ -214,7 +222,10 @@ async function searchFoursquarePlaces(query, location = "", coordinates = null) 
 
 async function researchPlacesForTrip(message, tripContext = {}, scheduleData = {}) {
     const userText = String(message || "").toLowerCase();
-    const goals = tripContext.activityGoals || scheduleData.activityGoals || [];
+    const preferences = scheduleData.preferences || {};
+    const goals = tripContext.activityGoals?.length
+        ? tripContext.activityGoals
+        : (preferences.interests || scheduleData.activityGoals || []);
     const location = tripContext.stayLocation || scheduleData.country || "";
     const userLocation = scheduleData.userLocation || scheduleData.currentLocation || tripContext.userLocation || null;
     const coordinates = userLocation && Number.isFinite(userLocation.lat) && Number.isFinite(userLocation.lng)
@@ -242,14 +253,37 @@ async function researchPlacesForTrip(message, tripContext = {}, scheduleData = {
         if (userText.includes("mall") || userText.includes("shopping") || userText.includes("store")) queries.push("nearby shopping mall");
     }
 
+    const dietaryQualifier = Array.isArray(preferences.dietaryNeeds) && preferences.dietaryNeeds.length
+        ? `${preferences.dietaryNeeds.join(" ")} `
+        : "";
+    const accessibilityQualifier = Array.isArray(preferences.accessibilityNeeds) && preferences.accessibilityNeeds.length
+        ? `${preferences.accessibilityNeeds.join(" ")} accessible `
+        : "";
+    const budgetText = String(preferences.budget || "");
+    const budgetQualifier = /upscale|luxury|splurge/i.test(budgetText)
+        ? "upscale "
+        : /mid.range/i.test(budgetText)
+            ? "mid-range "
+            : /budget|affordable|cheap|low.cost/i.test(budgetText)
+                ? "budget-friendly "
+                : budgetText
+                    ? `${budgetText} `
+                    : "";
+
     searchableGoals.forEach(goal => {
-        if (goal === "beach" || goal === "relaxing") queries.push("best beach and relaxed spots");
-        if (goal === "food" ) queries.push("top restaurants and local food");
-        if (goal === "activity") queries.push("popular activities and tours");
-        if (goal === "nature") queries.push("nature parks and trails");
-        if (goal === "culture") queries.push("culture and museum attractions");
-        if (goal === "shopping") queries.push("shopping mall and retail spots");
+        if (goal === "beach" || goal === "relaxing") queries.push(`${accessibilityQualifier}${budgetQualifier}best beach and relaxed spots`);
+        if (goal === "food") queries.push(`${accessibilityQualifier}${budgetQualifier}${dietaryQualifier}restaurants and local food`);
+        if (goal === "activity") queries.push(`${accessibilityQualifier}${budgetQualifier}popular activities and tours`);
+        if (goal === "nature") queries.push(`${accessibilityQualifier}${budgetQualifier}nature parks and trails`);
+        if (goal === "culture") queries.push(`${accessibilityQualifier}${budgetQualifier}culture and museum attractions`);
+        if (goal === "shopping") queries.push(`${accessibilityQualifier}${budgetQualifier}shopping mall and retail spots`);
     });
+
+    if (Array.isArray(preferences.mustSeePlaces)) {
+        preferences.mustSeePlaces.slice(0, 2).forEach(place => {
+            queries.push(`${accessibilityQualifier}${place}`);
+        });
+    }
 
     const dedupedQueries = [...new Set(queries)].slice(0, 3);
 
@@ -280,9 +314,14 @@ function buildLocalRoamlyReply(message, scheduleData = {}) {
     const text = String(message || '').trim();
     const lower = text.toLowerCase();
     const tripContext = inferTripContext(text);
+    const preferenceUpdates = inferTripPreferences(text);
+    const effectiveTrip = {
+        ...scheduleData,
+        preferences: mergeTripPreferences(scheduleData.preferences, preferenceUpdates)
+    };
     const activityGoals = tripContext.activityGoals?.length
         ? tripContext.activityGoals
-        : (Array.isArray(scheduleData.activityGoals) ? scheduleData.activityGoals : []);
+        : (effectiveTrip.preferences.interests || scheduleData.activityGoals || []);
 
     const stayText = tripContext.stayLocation || scheduleData.country || scheduleData.homePoint?.country || '';
     const hotelText = tripContext.hotel || scheduleData.hotel || scheduleData.homePoint?.hotel || '';
@@ -295,6 +334,10 @@ function buildLocalRoamlyReply(message, scheduleData = {}) {
             hotel: tripContext.hotel || hotelText || 'Your hotel',
             country: tripContext.stayLocation || stayText || 'Your destination'
         });
+    }
+
+    if (Object.keys(preferenceUpdates).length) {
+        actions.push({ type: 'SET_PREFERENCES', preferences: preferenceUpdates });
     }
 
     const dayNames = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
@@ -351,8 +394,30 @@ function buildLocalRoamlyReply(message, scheduleData = {}) {
     }
 
     if (/smart plan|build.*itinerary|plan.*trip|organize.*schedule/.test(lower)) {
+        const plan = buildSmartSchedulePlan({
+            ...scheduleData,
+            activityGoals,
+            preferences: effectiveTrip.preferences
+        }, Array.isArray(scheduleData.destinations) ? scheduleData.destinations : []);
+
+        if (plan.length) {
+            const pace = effectiveTrip.preferences.pace || 'balanced';
+            return {
+                reply: `I’ve organized ${plan.length} saved stop${plan.length === 1 ? '' : 's'} across your trip dates with a ${pace} pace. I’ve spaced the day out with planned times, and I kept your interests and saved preferences in mind. You can tell me to make the days lighter, fit in more, or move any stop.`,
+                actions: [...actions, { type: 'SMART_SCHEDULE', plan }]
+            };
+        }
+
         return {
-            reply: 'I can build a smart plan when your trip dates and destinations are set. Open the Smart Plan button to organize the destinations across your trip window.',
+            reply: `I can build that day-by-day plan as soon as I have ${!scheduleData.startDate || !scheduleData.endDate ? 'your trip start and end dates' : 'at least one saved destination'}. Share the missing detail or add a few stops, and I’ll arrange them around your ${effectiveTrip.preferences.pace || 'balanced'} pace${effectiveTrip.preferences.budget ? ` and ${effectiveTrip.preferences.budget} budget` : ''}.`,
+            actions
+        };
+    }
+
+    const explicitPlaceIntent = /\b(add|find|search|show|recommend|suggest|schedule|put|place|explore|visit|plan)\b/.test(lower);
+    if (Object.keys(preferenceUpdates).length && !explicitPlaceIntent) {
+        return {
+            reply: buildPersonalizedTripNudge(effectiveTrip, activityGoals),
             actions
         };
     }
@@ -406,13 +471,18 @@ function buildLocalRoamlyReply(message, scheduleData = {}) {
     const contextDetails = [
         stayText ? `Destination: ${stayText}` : null,
         hotelText ? `Home base: ${hotelText}` : null,
-        lengthText ? `Length: ${lengthText} days` : null
+        lengthText ? `Length: ${lengthText} days` : null,
+        scheduleData.preferences?.pace ? `Pace: ${scheduleData.preferences.pace}` : null,
+        scheduleData.preferences?.budget ? `Budget: ${scheduleData.preferences.budget}` : null,
+        scheduleData.preferences?.accessibilityNeeds?.length ? 'Accessibility needs saved' : null,
+        scheduleData.preferences?.dietaryNeeds?.length ? 'Dietary needs saved' : null,
+        scheduleData.preferences?.mustSeePlaces?.length ? 'Must-see places saved' : null
     ].filter(Boolean);
 
     return {
-        reply: contextDetails.length
-            ? `Your current trip context is saved — ${contextDetails.join('; ')}. What should I change or add next?`
-            : 'Tell me where you are staying, how many days you will be there, and the kind of trip you want.',
+        reply: contextDetails.length || Object.keys(preferenceUpdates).length
+            ? buildPersonalizedTripNudge(effectiveTrip, activityGoals)
+            : 'I can help you turn a few trip details into a plan that actually fits you. Tell me where you’ll be staying and your dates (or how many days you have), then share what you enjoy—such as beaches, local food, nature, culture, or a relaxed mix. If budget, mobility, dietary needs, or a must-see place should shape the recommendations, include that too; I’ll avoid guessing about details you haven’t shared.',
         actions
     };
 }
@@ -426,11 +496,14 @@ You can set the hotel and country, store trip dates, add or remove destinations,
 
 Keep the current trip as persistent memory. Ask for missing stay location, stay length, and trip goals before adding broad destinations. Never claim a live distance or rating unless it came from live research.
 
+Make replies feel like a thoughtful travel planner, not a status notification. Use the user's saved trip details and preferences directly, acknowledge what is already planned, and do not ask for information they have already provided. For ordinary replies, give a useful explanation in 3–5 complete sentences: explain what you understood or changed, why it helps their trip, and suggest one practical next step. When trip details are incomplete, ask one focused question and offer a few clear preference examples (pace, interests, budget, accessibility, dietary needs, or must-sees) without making the user answer an overwhelming checklist. When a user gives any of these preferences, return a SET_PREFERENCES action so it is saved to this trip and used in future recommendations and planning. Only store preferences the user explicitly states; use replaceFields to replace a listed preference array and an empty array to clear it when explicitly requested. A preference statement alone is not a request to add a destination or schedule an activity; make plan changes only when the user explicitly asks. Use the user's pace to shape itinerary density and spacing: relaxed means no more than one planned stop per day, balanced means up to two, and packed means up to three. Use budget, dietary, accessibility, and must-see preferences to refine live place searches where possible. Do not claim a place meets an accessibility, dietary, or budget constraint unless the research data verifies it; say when a match cannot be confirmed. Be warm, specific, and honest; do not invent personal preferences, venues, opening hours, ratings, distances, or travel facts.
+
 Reply conversationally and return ONLY valid JSON with this shape:
 {"reply":"Your message","actions":[],"research":[],"suggestions":[]}
 
 Supported actions:
 SET_HOTEL {"type":"SET_HOTEL","hotel":"Name","country":"Location"}
+SET_PREFERENCES {"type":"SET_PREFERENCES","preferences":{"pace":"relaxed|balanced|packed","budget":"budget or amount","accessibilityNeeds":[],"dietaryNeeds":[],"mustSeePlaces":[],"interests":[]},"replaceFields":[]}
 ADD_DESTINATION {"type":"ADD_DESTINATION","destination":{"name":"Place","location":"Location","category":"place"}}
 REMOVE_DESTINATION {"type":"REMOVE_DESTINATION","name":"Place"}
 ADD_TO_DAY {"type":"ADD_TO_DAY","day":"Tuesday","name":"Place"}
@@ -438,6 +511,7 @@ REMOVE_FROM_DAY {"type":"REMOVE_FROM_DAY","day":"Tuesday","name":"Place"}
 MOVE_DESTINATION {"type":"MOVE_DESTINATION","fromDay":"Monday","toDay":"Tuesday","name":"Place"}
 CLEAR_DAY {"type":"CLEAR_DAY","day":"Friday"}
 CLEAR_SCHEDULE {"type":"CLEAR_SCHEDULE"}
+SMART_SCHEDULE {"type":"SMART_SCHEDULE","plan":[{"name":"Place","date":"YYYY-MM-DD","time":"10:00","category":"place","location":"Location","travelMinutes":20,"reason":"Why it fits"}]}
 `;
 
 
@@ -580,11 +654,15 @@ app.post("/api/roamly-jr", async (req, res) => {
         }
 
         const tripContext = inferTripContext(message);
+        const preferenceUpdates = inferTripPreferences(message);
         const followUp = buildFollowUpQuestion({
             hotel: scheduleData?.hotel || tripContext.hotel,
             stayLocation: scheduleData?.country || tripContext.stayLocation,
             stayLengthDays: scheduleData?.stayLengthDays || tripContext.stayLengthDays,
-            activityGoals: tripContext.activityGoals
+            activityGoals: [...new Set([
+                ...(tripContext.activityGoals || []),
+                ...(scheduleData?.preferences?.interests || [])
+            ])]
         });
 
         const prompt = `
@@ -596,6 +674,9 @@ ${JSON.stringify(scheduleData || {}, null, 2)}
 TRIP CONTEXT FOUND IN THE MESSAGE:
 ${JSON.stringify(tripContext, null, 2)}
 
+TRAVEL PREFERENCES EXPLICITLY FOUND IN THE MESSAGE:
+${JSON.stringify(preferenceUpdates, null, 2)}
+
 FOLLOW-UP NEEDED IF MISSING INFO:
 ${followUp}
 
@@ -603,7 +684,10 @@ USER REQUEST:
 ${message}
 `;
 
-        const liveResearch = await researchPlacesForTrip(message, tripContext, scheduleData || {});
+        const liveResearch = await researchPlacesForTrip(message, tripContext, {
+            ...(scheduleData || {}),
+            preferences: mergeTripPreferences(scheduleData?.preferences, preferenceUpdates)
+        });
 
         let result;
 
@@ -628,6 +712,10 @@ ${message}
 
                 if (!Array.isArray(result.actions)) {
                     result.actions = [];
+                }
+
+                if (Object.keys(preferenceUpdates).length && !result.actions.some(action => action?.type === 'SET_PREFERENCES')) {
+                    result.actions.push({ type: 'SET_PREFERENCES', preferences: preferenceUpdates });
                 }
             } catch (geminiError) {
                 console.error("Gemini unavailable; using local Roamly fallback:", geminiError.message || geminiError);
