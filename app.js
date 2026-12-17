@@ -13,7 +13,8 @@ import {
   inferTripPreferences,
   mergeTripPreferences,
   normalizeTripPreferences,
-  getMissingTripSetup
+  getMissingTripSetup,
+  normalizeAssistantActions
 } from "./scheduler-logic.js";
 
 const KEY = "roamly_schedule_trips_v1";
@@ -715,7 +716,7 @@ function restoreChatHistory() {
     if (entry.type === "user") {
       addUserMessage(entry.text, false);
     } else if (entry.type === "ai") {
-      addAIMessage(entry.text, false);
+      addAIMessage(entry.text, false, [], entry.research || []);
     }
   });
 }
@@ -1074,6 +1075,7 @@ function applySmartSchedule(plan = []) {
   if (!currentTrip || !Array.isArray(plan) || !plan.length) return;
 
   ensureTripStructure();
+  if (getMissingTripSetup(currentTrip).missing.length) return;
 
   plan.forEach(item => {
     if (!item || !item.name || !item.date) return;
@@ -1126,6 +1128,14 @@ function removeDestination(name) {
       currentTrip.schedule[day].filter(
         d => getScheduleEntryName(d) !== String(name).trim().toLowerCase()
       );
+  });
+
+  Object.keys(currentTrip.schedule).forEach(key => {
+    if (key.includes("-")) {
+      currentTrip.schedule[key] = (currentTrip.schedule[key] || []).filter(
+        item => getScheduleEntryName(item) !== String(name).trim().toLowerCase()
+      );
+    }
   });
 
   saveCurrentTrip();
@@ -1292,6 +1302,10 @@ function addToDay(day, name) {
   if (!currentTrip) return;
 
   ensureTripStructure();
+  if (getMissingTripSetup(currentTrip).missing.length) {
+    addAIMessage("Before I add anything to the schedule, please set the trip country and exact start and end dates.");
+    return;
+  }
 
   const destinationExists = currentTrip.destinations.some(
     d => d.name.toLowerCase() === name.toLowerCase()
@@ -1358,19 +1372,11 @@ function addToDay(day, name) {
   }
 
   const resolvedKey = resolveTripDayKey(day, currentTrip) || day;
-  const weekdayName = !resolvedKey.includes("-") ? resolvedKey : new Date(`${resolvedKey}T12:00:00`).toLocaleDateString("en-US", { weekday: "long" });
+  currentTrip.schedule[resolvedKey] = currentTrip.schedule[resolvedKey] || [];
 
-  const keys = [...new Set([resolvedKey, weekdayName])].filter(Boolean);
-
-  keys.forEach(key => {
-    if (!currentTrip.schedule[key]) {
-      currentTrip.schedule[key] = [];
-    }
-
-    if (!currentTrip.schedule[key].some(item => normalizeStoredEntry(item).name.toLowerCase() === entry.name.toLowerCase())) {
-      currentTrip.schedule[key].push(entry);
-    }
-  });
+  if (!currentTrip.schedule[resolvedKey].some(item => normalizeStoredEntry(item).name.toLowerCase() === entry.name.toLowerCase())) {
+    currentTrip.schedule[resolvedKey].push(entry);
+  }
 
   saveCurrentTrip();
   renderSchedule();
@@ -1380,19 +1386,11 @@ function addToDay(day, name) {
 function removeFromDay(day, name) {
   if (!currentTrip) return;
 
-  const resolvedKey = resolveTripDayKey(day, currentTrip) || day;
-  const weekdayName = !resolvedKey.includes("-") ? resolvedKey : new Date(`${resolvedKey}T12:00:00`).toLocaleDateString("en-US", { weekday: "long" });
-  const keys = [...new Set([resolvedKey, weekdayName, day])].filter(Boolean);
-
-  keys.forEach(key => {
-    if (!currentTrip.schedule[key]) {
-      currentTrip.schedule[key] = [];
-    }
-
-    currentTrip.schedule[key] = currentTrip.schedule[key].filter(
-      d => normalizeStoredEntry(d).name.toLowerCase() !== String(name).toLowerCase()
-    );
-  });
+  const key = String(day || "").trim();
+  if (!currentTrip.schedule[key]) currentTrip.schedule[key] = [];
+  currentTrip.schedule[key] = currentTrip.schedule[key].filter(
+    entry => normalizeStoredEntry(entry).name.toLowerCase() !== String(name).toLowerCase()
+  );
 
   saveCurrentTrip();
   renderSchedule();
@@ -1435,6 +1433,8 @@ function applyAIActions(actions) {
 
   if (!currentTrip || !Array.isArray(actions)) return;
 
+  actions = normalizeAssistantActions(actions);
+
   ensureTripStructure();
 
   actions.forEach(action => {
@@ -1445,10 +1445,28 @@ function applyAIActions(actions) {
 
       case "SET_HOTEL":
 
-        currentTrip.hotel = action.hotel || "";
+        if (typeof action.hotel === "string" && action.hotel.trim()) {
+          currentTrip.hotel = action.hotel.trim();
+        }
 
         if (action.country) {
           currentTrip.country = action.country;
+        }
+
+        currentTrip.homePoint = currentTrip.homePoint || {};
+        currentTrip.homePoint.hotel = currentTrip.hotel || "";
+        currentTrip.homePoint.country = currentTrip.country || "";
+
+        break;
+
+
+      case "SET_TRIP_NAME":
+
+        if (typeof action.name === "string" && action.name.trim()) {
+          currentTrip.name = action.name.trim();
+          $("currentTripName").textContent = currentTrip.name;
+          $("scheduleTitle").textContent = currentTrip.name;
+          renderSavedTrips();
         }
 
         break;
@@ -1477,7 +1495,7 @@ function applyAIActions(actions) {
 
       case "ADD_DESTINATION":
 
-        if (action.destination && action.destination.name) {
+        if (action.destination && action.destination.name && getMissingTripSetup(currentTrip).missing.length === 0) {
           addDestination(action.destination);
         }
 
@@ -1495,8 +1513,22 @@ function applyAIActions(actions) {
 
       case "ADD_TO_DAY":
 
-        if (action.day && action.name) {
-          addToDay(action.day, action.name);
+        if ((action.date || action.day) && action.name) {
+          const exists = currentTrip.destinations.some(destination => destination.name.toLowerCase() === String(action.name).toLowerCase());
+          if (exists && getMissingTripSetup(currentTrip).missing.length === 0) {
+            const date = action.date || action.day;
+            const entry = normalizeStoredEntry({
+              name: action.name,
+              time: action.time,
+              reminderMinutes: action.reminderMinutes ?? 30,
+              location: action.location || currentTrip.country,
+              reason: action.reason || "Planned stop"
+            });
+            currentTrip.schedule[date] = currentTrip.schedule[date] || [];
+            if (!currentTrip.schedule[date].some(item => getScheduleEntryName(item) === entry.name.toLowerCase())) {
+              currentTrip.schedule[date].push(entry);
+            }
+          }
         }
 
         break;
@@ -1504,8 +1536,13 @@ function applyAIActions(actions) {
 
       case "REMOVE_FROM_DAY":
 
-        if (action.day && action.name) {
-          removeFromDay(action.day, action.name);
+        if ((action.date || action.day) && action.name) {
+          const date = action.date || action.day;
+          if (date.includes("-")) {
+            currentTrip.schedule[date] = (currentTrip.schedule[date] || []).filter(item => getScheduleEntryName(item) !== action.name.toLowerCase());
+          } else {
+            removeFromDay(date, action.name);
+          }
         }
 
         break;
@@ -1514,13 +1551,13 @@ function applyAIActions(actions) {
       case "MOVE_DESTINATION":
 
         if (
-          action.fromDay &&
-          action.toDay &&
+          (action.fromDate || action.fromDay) &&
+          (action.toDate || action.toDay) &&
           action.name
         ) {
           moveDestination(
-            action.fromDay,
-            action.toDay,
+            action.fromDate || action.fromDay,
+            action.toDate || action.toDay,
             action.name
           );
         }
@@ -1530,8 +1567,24 @@ function applyAIActions(actions) {
 
       case "CLEAR_DAY":
 
-        if (action.day) {
-          clearDay(action.day);
+        if (action.date || action.day) {
+          const date = action.date || action.day;
+          if (date.includes("-")) {
+            currentTrip.schedule[date] = [];
+          } else {
+            const weekdayIndex = DAYS.indexOf(date);
+            if (weekdayIndex !== -1 && currentTrip.startDate && currentTrip.endDate) {
+              for (const [key, entries] of Object.entries(currentTrip.schedule)) {
+                if (key === date) {
+                  currentTrip.schedule[key] = [];
+                } else if (new Date(`${key}T12:00:00`).toLocaleDateString("en-US", { weekday: "long" }) === date) {
+                  if (key.includes("-")) currentTrip.schedule[key] = [];
+                }
+              }
+            } else {
+              currentTrip.schedule[date] = [];
+            }
+          }
         }
 
         break;
@@ -1552,9 +1605,10 @@ function applyAIActions(actions) {
         break;
 
       case "SET_SCHEDULE_TIME":
-        if (action.day && action.name) {
+        if ((action.date || action.day) && action.name) {
+          const day = action.date || action.day;
           const entry = normalizeStoredEntry(
-            currentTrip.schedule?.[action.day]?.find(item => normalizeStoredEntry(item).name.toLowerCase() === String(action.name).toLowerCase())
+            currentTrip.schedule?.[day]?.find(item => normalizeStoredEntry(item).name.toLowerCase() === String(action.name).toLowerCase())
           );
 
           const nextEntry = {
@@ -1564,7 +1618,7 @@ function applyAIActions(actions) {
             reason: action.reason || entry.reason || `Planned stop for ${action.name}.`
           };
 
-          currentTrip.schedule[action.day] = (currentTrip.schedule[action.day] || []).map(item => {
+          currentTrip.schedule[day] = (currentTrip.schedule[day] || []).map(item => {
             const normalized = normalizeStoredEntry(item);
             return normalized.name.toLowerCase() === String(action.name).toLowerCase() ? nextEntry : item;
           });
@@ -1664,7 +1718,7 @@ function addUserMessage(text, persist = true) {
 }
 
 
-function addAIMessage(text, persist = true, suggestions = []) {
+function addAIMessage(text, persist = true, suggestions = [], research = []) {
   const chatWindow = $("chatWindow");
   const normalizedText = String(text || "").trim();
 
@@ -1677,7 +1731,18 @@ function addAIMessage(text, persist = true, suggestions = []) {
 
   if (persist && currentTrip) {
     currentTrip.chatHistory = currentTrip.chatHistory || [];
-    currentTrip.chatHistory.push({ type: "ai", text: normalizedText });
+    currentTrip.chatHistory.push({
+      type: "ai",
+      text: normalizedText,
+      ...(Array.isArray(research) && research.length ? {
+        research: research.slice(0, 6).map(place => ({
+          name: String(place.name || "").slice(0, 120),
+          location: String(place.location || "").slice(0, 180),
+          category: String(place.category || "").slice(0, 60),
+          summary: String(place.summary || "").slice(0, 500)
+        })).filter(place => place.name)
+      } : {})
+    });
     saveCurrentTrip();
   }
 
@@ -1699,6 +1764,43 @@ function addAIMessage(text, persist = true, suggestions = []) {
   `;
 
   chatWindow.appendChild(wrapper);
+
+  if (Array.isArray(research) && research.length) {
+    const cards = document.createElement("div");
+    cards.className = "research-card-list";
+
+    research.slice(0, 6).forEach(place => {
+      if (!place || typeof place.name !== "string" || !place.name.trim()) return;
+      const card = document.createElement("article");
+      card.className = "research-card";
+      const title = document.createElement("strong");
+      title.textContent = place.name;
+      const detail = document.createElement("p");
+      detail.textContent = [place.location, place.category, place.summary].filter(Boolean).join(" · ");
+      const addButton = document.createElement("button");
+      addButton.type = "button";
+      addButton.className = "suggestion-chip research-add-button";
+      addButton.textContent = "Add to trip";
+      addButton.onclick = () => {
+        applyAIActions([{
+          type: "ADD_DESTINATION",
+          destination: {
+            name: place.name,
+            location: place.location || currentTrip?.country || "",
+            category: place.category || "place"
+          }
+        }]);
+        addButton.textContent = "Added to trip";
+        addButton.disabled = true;
+      };
+      card.append(title, detail, addButton);
+      cards.appendChild(card);
+    });
+
+    if (cards.childElementCount) {
+      chatWindow.appendChild(cards);
+    }
+  }
 
   if (Array.isArray(suggestions) && suggestions.length) {
     const row = document.createElement("div");
@@ -1841,8 +1943,7 @@ async function sendChat() {
     applyAIActions(data.actions);
 
     if (Array.isArray(data.research) && data.research.length) {
-      const researchText = data.research.map(item => `• ${item.name} — ${item.summary || item.location || item.category || 'recommended for your trip'}`).join('\n');
-      addAIMessage(`${data.reply}\n\n${researchText}`, true, data.suggestions || []);
+      addAIMessage(data.reply, true, data.suggestions || [], data.research);
     } else {
       // THEN SHOW AI RESPONSE
       addAIMessage(data.reply, true, data.suggestions || []);

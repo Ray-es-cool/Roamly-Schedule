@@ -15,7 +15,9 @@ import {
     mergeTripPreferences,
     buildSmartSchedulePlan,
     getMissingTripSetup,
-    buildTripSetupQuestion
+    buildTripSetupQuestion,
+    normalizeAssistantActions,
+    getMatchingDatesForDayName
 } from "./scheduler-logic.js";
 
 dotenv.config({ override: true });
@@ -311,7 +313,6 @@ async function researchPlacesForTrip(message, tripContext = {}, scheduleData = {
 
     return results.slice(0, 3);
 }
-
 function buildLocalRoamlyReply(message, scheduleData = {}) {
     const text = String(message || '').trim();
     const lower = text.toLowerCase();
@@ -340,6 +341,14 @@ function buildLocalRoamlyReply(message, scheduleData = {}) {
 
     if (Object.keys(preferenceUpdates).length) {
         actions.push({ type: 'SET_PREFERENCES', preferences: preferenceUpdates });
+    }
+
+    if (tripContext.tripDates?.startDate && tripContext.tripDates?.endDate) {
+        actions.push({
+            type: 'SET_TRIP_DATES',
+            startDate: tripContext.tripDates.startDate,
+            endDate: tripContext.tripDates.endDate
+        });
     }
 
     const dayNames = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
@@ -416,6 +425,51 @@ function buildLocalRoamlyReply(message, scheduleData = {}) {
         };
     }
 
+    const addSpecificPlaceMatch = text.match(/\b(?:add|put|schedule)\s+(?:the\s+)?(.+?)\s+(?:to|on)\s+(monday|tuesday|wednesday|thursday|friday|saturday|sunday|\d{4}-\d{2}-\d{2})\b/i);
+    if (addSpecificPlaceMatch) {
+        const placeName = addSpecificPlaceMatch[1].trim().replace(/^(?:a|an)\s+/i, '');
+        const requestedDay = addSpecificPlaceMatch[2];
+        const matchingDates = /^\d{4}-/.test(requestedDay)
+            ? [requestedDay]
+            : getMatchingDatesForDayName(requestedDay, scheduleData);
+
+        if (matchingDates.length > 1) {
+            return {
+                reply: `That weekday comes up more than once during your trip. Which date should I use for ${placeName}?`,
+                actions
+            };
+        }
+
+        if (!matchingDates.length || matchingDates[0] < scheduleData.startDate || matchingDates[0] > scheduleData.endDate) {
+            return {
+                reply: `I couldn’t match that to a date inside your trip. Your trip runs ${scheduleData.startDate} to ${scheduleData.endDate}; which date in that range should I use?`,
+                actions
+            };
+        }
+
+        const date = matchingDates[0];
+        const existing = (Array.isArray(scheduleData.destinations) ? scheduleData.destinations : [])
+            .find(destination => destination.name.toLowerCase() === placeName.toLowerCase());
+        if (!existing) {
+            actions.push({
+                type: 'ADD_DESTINATION',
+                destination: { name: placeName, location: stayText, category: 'place' }
+            });
+        }
+        actions.push({ type: 'ADD_TO_DAY', date, name: existing?.name || placeName });
+        return {
+            reply: `Done — I’ve ${existing ? 'added' : 'saved'} ${placeName} for ${date}. It’s now on your trip, and you can give me a time or reminder whenever you’re ready.`,
+            actions
+        };
+    }
+
+    if (/\b(find|search|recommend|suggest|show|nearby|where can i|places to|look up)\b/.test(lower)) {
+        return {
+            reply: `I’ll look for options around ${stayText || 'your trip destination'} that fit what you asked for${activityGoals.length ? `, with your interest in ${activityGoals.join(' and ')} in mind` : ''}. I’ll show the results here so you can choose which ones to save to your trip.`,
+            actions
+        };
+    }
+
     const explicitPlaceIntent = /\b(add|find|search|show|recommend|suggest|schedule|put|place|explore|visit|plan)\b/.test(lower);
     if (Object.keys(preferenceUpdates).length && !explicitPlaceIntent) {
         return {
@@ -424,7 +478,7 @@ function buildLocalRoamlyReply(message, scheduleData = {}) {
         };
     }
 
-    if (/beach|relax|food|restaurant|nature|museum|culture|shopping|activity|adventure/.test(lower)) {
+    if (/\b(?:add|schedule|put)\b/.test(lower) && /\b(?:beach|relax|food|restaurant|nature|museum|culture|shopping|activity|adventure)\b/.test(lower)) {
         const goalNameMap = {
             beach: 'Beach stop', relaxing: 'Relaxing day', food: 'Food stop', restaurant: 'Food stop',
             nature: 'Nature stop', museum: 'Museum visit', culture: 'Culture stop', shopping: 'Shopping stop',
@@ -447,18 +501,6 @@ function buildLocalRoamlyReply(message, scheduleData = {}) {
 
         return {
             reply: `I added a ${chosenName.toLowerCase()} to ${targetDay}${stayText ? ` for your stay in ${stayText}` : ''}. It is ready in your destinations and schedule.`,
-            actions
-        };
-    }
-
-    if (/show|find|search|nearest|nearby|local/.test(lower)) {
-        const topic = lower.includes('mall') || lower.includes('shopping') ? 'shopping areas'
-            : lower.includes('food') || lower.includes('restaurant') ? 'local food spots'
-            : lower.includes('beach') ? 'beaches'
-            : lower.includes('museum') || lower.includes('culture') ? 'cultural attractions'
-            : 'nearby attractions';
-        return {
-            reply: `I am checking for ${topic}${stayText ? ` near ${stayText}` : ' near your trip location'}. Add the destinations you like to your schedule, or tell me a specific day for each stop.`,
             actions
         };
     }
@@ -498,9 +540,9 @@ You can set the hotel and country, store trip dates, add or remove destinations,
 
 Keep the current trip as persistent memory. Ask for missing stay location, stay length, and trip goals before adding broad destinations. Never claim a live distance or rating unless it came from live research.
 
-Do not search, recommend specific places, or make itinerary changes until both the destination country and exact trip start and end dates are present in CURRENT COMPLETE TRIP DATA or explicitly supplied in the current request. The main purpose of the stay is optional. If the required country or either date is missing, ask for only the missing setup information and return no planning, destination, or research actions.
+Do not search, recommend new places, add new destinations, or schedule new activities until both the destination country and exact trip start and end dates are present in CURRENT COMPLETE TRIP DATA or explicitly supplied in the current request. Editing or removing existing trip items, answering questions, and saving preferences are allowed before planning starts. The main purpose of the stay is optional. If required setup is missing for a new plan, ask for only the missing setup information and return no planning, destination-add, or research actions.
 
-Make replies feel like a thoughtful travel planner, not a status notification. Use the user's saved trip details and preferences directly, acknowledge what is already planned, and do not ask for information they have already provided. For ordinary replies, give a useful explanation in 3–5 complete sentences: explain what you understood or changed, why it helps their trip, and suggest one practical next step. When trip details are incomplete, ask one focused question and offer a few clear preference examples (pace, interests, budget, accessibility, dietary needs, or must-sees) without making the user answer an overwhelming checklist. When a user gives any of these preferences, return a SET_PREFERENCES action so it is saved to this trip and used in future recommendations and planning. Only store preferences the user explicitly states; use replaceFields to replace a listed preference array and an empty array to clear it when explicitly requested. A preference statement alone is not a request to add a destination or schedule an activity; make plan changes only when the user explicitly asks. Use the user's pace to shape itinerary density and spacing: relaxed means no more than one planned stop per day, balanced means up to two, and packed means up to three. Use budget, dietary, accessibility, and must-see preferences to refine live place searches where possible. Do not claim a place meets an accessibility, dietary, or budget constraint unless the research data verifies it; say when a match cannot be confirmed. Be warm, specific, and honest; do not invent personal preferences, venues, opening hours, ratings, distances, or travel facts.
+Make replies feel like a thoughtful travel planner, not a status notification. Use the user's saved trip details and preferences directly, acknowledge what is already planned, and do not ask for information they have already provided. For ordinary replies, give a useful explanation in 3–5 complete sentences: explain what you understood or changed, why it helps their trip, and suggest one practical next step. When trip details are incomplete, ask one focused, natural question. When a user gives preferences, return a SET_PREFERENCES action; do not infer facts they did not state. A preference statement alone is not a request to add a destination or schedule an activity. Use the user's pace to shape itinerary density: relaxed means at most one stop daily, balanced up to two, packed up to three. Read RECENT CONVERSATION to resolve follow-ups and extract trip facts already given. If ambiguous, clarify rather than guess. You may manage only the current trip fields and actions below, never claim to modify account settings, external bookings, or browser/device controls. Use budget, dietary, accessibility, and must-see preferences to refine searches where possible, but do not claim a place meets a constraint unless research verifies it. Be warm, specific, and honest; do not invent venues, hours, ratings, or distances.
 
 Reply conversationally and return ONLY valid JSON with this shape:
 {"reply":"Your message","actions":[],"research":[],"suggestions":[]}
@@ -508,15 +550,19 @@ Reply conversationally and return ONLY valid JSON with this shape:
 Supported actions:
 SET_HOTEL {"type":"SET_HOTEL","hotel":"Name","country":"Location"}
 SET_TRIP_DATES {"type":"SET_TRIP_DATES","startDate":"YYYY-MM-DD","endDate":"YYYY-MM-DD"}
-SET_PREFERENCES {"type":"SET_PREFERENCES","preferences":{"pace":"relaxed|balanced|packed","budget":"budget or amount","accessibilityNeeds":[],"dietaryNeeds":[],"mustSeePlaces":[],"interests":[]},"replaceFields":[]}
+SET_TRIP_NAME {"type":"SET_TRIP_NAME","name":"Trip name"}
+SET_PREFERENCES {"type":"SET_PREFERENCES","preferences":{"purpose":"optional reason for stay","pace":"relaxed|balanced|packed","budget":"budget or amount","accessibilityNeeds":[],"dietaryNeeds":[],"mustSeePlaces":[],"interests":[]},"replaceFields":[]}
+SET_SCHEDULE_TIME {"type":"SET_SCHEDULE_TIME","date":"YYYY-MM-DD","name":"Place","time":"15:30","reminderMinutes":30,"reason":"Why it fits"}
 ADD_DESTINATION {"type":"ADD_DESTINATION","destination":{"name":"Place","location":"Location","category":"place"}}
 REMOVE_DESTINATION {"type":"REMOVE_DESTINATION","name":"Place"}
-ADD_TO_DAY {"type":"ADD_TO_DAY","day":"Tuesday","name":"Place"}
-REMOVE_FROM_DAY {"type":"REMOVE_FROM_DAY","day":"Tuesday","name":"Place"}
-MOVE_DESTINATION {"type":"MOVE_DESTINATION","fromDay":"Monday","toDay":"Tuesday","name":"Place"}
-CLEAR_DAY {"type":"CLEAR_DAY","day":"Friday"}
+ADD_TO_DAY {"type":"ADD_TO_DAY","date":"YYYY-MM-DD","name":"Place","time":"10:00","reminderMinutes":30,"reason":"Why it fits"}
+REMOVE_FROM_DAY {"type":"REMOVE_FROM_DAY","date":"YYYY-MM-DD","name":"Place"}
+MOVE_DESTINATION {"type":"MOVE_DESTINATION","fromDate":"YYYY-MM-DD","toDate":"YYYY-MM-DD","name":"Place"}
+CLEAR_DAY {"type":"CLEAR_DAY","date":"YYYY-MM-DD"}
 CLEAR_SCHEDULE {"type":"CLEAR_SCHEDULE"}
 SMART_SCHEDULE {"type":"SMART_SCHEDULE","plan":[{"name":"Place","date":"YYYY-MM-DD","time":"10:00","category":"place","location":"Location","travelMinutes":20,"reason":"Why it fits"}]}
+
+For schedule actions, use an exact ISO date inside the saved trip window. If the traveler only says a weekday and that weekday occurs more than once in the trip, ask which date rather than guessing. Remove a destination from the full trip only when they ask to remove it from the trip; use REMOVE_FROM_DAY to remove one scheduled occurrence.
 `;
 
 
@@ -661,8 +707,9 @@ app.post("/api/roamly-jr", async (req, res) => {
         const tripContext = inferTripContext(message);
         const preferenceUpdates = inferTripPreferences(message);
         const tripSetup = getMissingTripSetup(scheduleData || {}, tripContext);
+        const needsTripSetupForPlanning = /\b(add|find|search|show|recommend|suggest|schedule|plan|itinerary|nearby|must[- ]see)\b/i.test(message);
 
-        if (tripSetup.missing.length) {
+        if (tripSetup.missing.length && needsTripSetupForPlanning) {
             const actions = [];
             const savedHotel = scheduleData?.hotel || scheduleData?.homePoint?.hotel || '';
 
@@ -711,6 +758,18 @@ ${ROAMLY_JR_INSTRUCTIONS}
 CURRENT COMPLETE TRIP DATA:
 ${JSON.stringify(scheduleData || {}, null, 2)}
 
+RECENT CONVERSATION (oldest to newest):
+${JSON.stringify((Array.isArray(scheduleData?.chatHistory) ? scheduleData.chatHistory : []).slice(-12).map(entry => ({
+    role: entry.type === 'ai' ? 'assistant' : 'user',
+    text: String(entry.text || '').slice(0, 1200),
+    recommendations: Array.isArray(entry.research) ? entry.research.slice(0, 6).map(place => ({
+        name: String(place.name || '').slice(0, 120),
+        location: String(place.location || '').slice(0, 180),
+        category: String(place.category || '').slice(0, 60),
+        summary: String(place.summary || '').slice(0, 300)
+    })) : []
+})), null, 2)}
+
 TRIP CONTEXT FOUND IN THE MESSAGE:
 ${JSON.stringify(tripContext, null, 2)}
 
@@ -724,10 +783,13 @@ USER REQUEST:
 ${message}
 `;
 
-        const liveResearch = await researchPlacesForTrip(message, tripContext, {
-            ...(scheduleData || {}),
-            preferences: mergeTripPreferences(scheduleData?.preferences, preferenceUpdates)
-        });
+        const isDiscoveryRequest = /\b(find|search|recommend|suggest|show me|nearby|where can i|places to|look up)\b/i.test(message);
+        const liveResearch = isDiscoveryRequest
+            ? await researchPlacesForTrip(message, tripContext, {
+                ...(scheduleData || {}),
+                preferences: mergeTripPreferences(scheduleData?.preferences, preferenceUpdates)
+            })
+            : [];
 
         let result;
 
@@ -766,13 +828,30 @@ ${message}
         const research = Array.isArray(result.research) && result.research.length
             ? result.research
             : liveResearch;
+        const tripDates = {
+            startDate: tripSetup.startDate || scheduleData?.startDate || '',
+            endDate: tripSetup.endDate || scheduleData?.endDate || ''
+        };
+        const isTripDate = date => Boolean(
+            date && tripDates.startDate && tripDates.endDate &&
+            date >= tripDates.startDate && date <= tripDates.endDate
+        );
+        const actions = normalizeAssistantActions(result.actions).flatMap(action => {
+            if (action.type === 'SMART_SCHEDULE') {
+                const plan = action.plan.filter(item => isTripDate(item.date));
+                return plan.length ? [{ ...action, plan }] : [];
+            }
+            if (['ADD_TO_DAY', 'SET_SCHEDULE_TIME'].includes(action.type) && !isTripDate(action.date)) return [];
+            if (action.type === 'MOVE_DESTINATION' && (!isTripDate(action.fromDate) || !isTripDate(action.toDate))) return [];
+            return [action];
+        });
 
         incrementUserDailyMessageCount(normalizedEmail);
 
         res.json({
             success: true,
             reply: result.reply,
-            actions: Array.isArray(result.actions) ? result.actions : [],
+            actions,
             research,
             remainingMessages: Math.max(0, DAILY_MESSAGE_LIMIT - getUserDailyMessageCount(normalizedEmail)),
             dailyLimit: DAILY_MESSAGE_LIMIT

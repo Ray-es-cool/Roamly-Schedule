@@ -9,6 +9,7 @@ import {
   normalizeTripPreferences,
   getMissingTripSetup,
   buildTripSetupQuestion,
+  normalizeAssistantActions,
   assignActivityToDay,
   rankPlaces,
   buildFollowUpQuestion,
@@ -110,6 +111,34 @@ test('inferTripContext recognizes local shopping requests near the user', () => 
   const result = inferTripContext('Can you show me the nearest mall from my current location?');
 
   assert.ok(result.activityGoals.includes('shopping'));
+});
+
+test('inferTripContext extracts common conversational food interests', () => {
+  const result = inferTripContext('I love trying local breakfast and coffee spots.');
+
+  assert.ok(result.activityGoals.includes('food'));
+});
+
+test('normalizeAssistantActions validates and constrains supported site operations', () => {
+  const actions = normalizeAssistantActions([
+    { type: 'SET_TRIP_NAME', name: '  Curaçao Escape  ' },
+    { type: 'SET_TRIP_DATES', startDate: '2027-12-05', endDate: '2027-12-07' },
+    { type: 'ADD_TO_DAY', day: '2027-12-06', name: 'Beach', time: '9:30 AM', reminderMinutes: 45 },
+    { type: 'SET_SCHEDULE_TIME', date: 'not-a-date', name: 'Beach', time: '25:80' },
+    { type: 'RUN_ARBITRARY_CODE', value: 'not allowed' },
+    { type: 'CLEAR_SCHEDULE' }
+  ]);
+
+  assert.deepEqual(actions.map(action => action.type), [
+    'SET_TRIP_NAME',
+    'SET_TRIP_DATES',
+    'ADD_TO_DAY',
+    'CLEAR_SCHEDULE'
+  ]);
+  assert.equal(actions[0].name, 'Curaçao Escape');
+  assert.equal(actions[2].date, '2027-12-06');
+  assert.equal(actions[2].time, '09:30');
+  assert.equal(actions[2].reminderMinutes, 45);
 });
 
 test('inferTripPreferences captures explicit trip pace, budget, access, diet, and must-sees', () => {

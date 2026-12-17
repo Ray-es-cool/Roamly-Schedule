@@ -67,7 +67,11 @@ function parseDateString(dateText = '') {
   }
 
   const isoDate = new Date(Date.UTC(year, month, day));
-  if (Number.isNaN(isoDate.getTime())) return null;
+  if (
+    Number.isNaN(isoDate.getTime()) ||
+    isoDate.getUTCMonth() !== month ||
+    isoDate.getUTCDate() !== day
+  ) return null;
 
   return {
     year,
@@ -166,37 +170,9 @@ function findMatchingTag(text, tags) {
 }
 
 function getActivityGoals(text) {
-  const goals = [];
-
-  if (text.includes('relax') || text.includes('chill') || text.includes('beach')) {
-    goals.push('relaxing');
-  }
-
-  if (text.includes('beach') || text.includes('ocean') || text.includes('shore')) {
-    goals.push('beach');
-  }
-
-  if (text.includes('food') || text.includes('restaurant') || text.includes('dining')) {
-    goals.push('food');
-  }
-
-  if (text.includes('hike') || text.includes('activity') || text.includes('adventure')) {
-    goals.push('activity');
-  }
-
-  if (text.includes('museum') || text.includes('culture') || text.includes('historic')) {
-    goals.push('culture');
-  }
-
-  if (text.includes('nature') || text.includes('park') || text.includes('trail')) {
-    goals.push('nature');
-  }
-
-  if (text.includes('mall') || text.includes('shopping') || text.includes('store') || text.includes('retail') || text.includes('boutique')) {
-    goals.push('shopping');
-  }
-
-  return Array.from(new Set(goals));
+  return Object.entries(ACTIVITY_MAP)
+    .filter(([, terms]) => terms.some(term => text.includes(term)))
+    .map(([goal]) => goal);
 }
 
 const EMPTY_TRIP_PREFERENCES = {
@@ -225,6 +201,175 @@ export function normalizeTripPreferences(preferences = {}) {
       .filter(value => typeof value === 'string')
       .map(value => value.trim().slice(0, 160))
       .filter(Boolean))].slice(0, 20);
+  }
+
+  return normalized;
+}
+
+export function normalizeAssistantActions(actions = []) {
+  if (!Array.isArray(actions)) return [];
+
+  const safeText = (value, maxLength = 180) => typeof value === 'string'
+    ? value.trim().slice(0, maxLength)
+    : '';
+  const safeDay = value => {
+    const text = safeText(value, 16);
+    const weekday = DAYS.find(day => day.toLowerCase() === text.toLowerCase());
+    if (weekday) return weekday;
+    return parseIsoDate(text) || '';
+  };
+  const safeTime = value => {
+    const normalized = normalizeScheduleEntry({ time: value }).time;
+    return normalized;
+  };
+  const normalized = [];
+
+  for (const action of actions.slice(0, 60)) {
+    if (!action || typeof action !== 'object' || Array.isArray(action)) continue;
+
+    switch (action.type) {
+      case 'SET_TRIP_NAME': {
+        const name = safeText(action.name, 80);
+        if (name) normalized.push({ type: action.type, name });
+        break;
+      }
+      case 'SET_HOTEL': {
+        const hotel = safeText(action.hotel, 120);
+        const country = safeText(action.country, 80);
+        if (hotel || country) normalized.push({ type: action.type, hotel, country });
+        break;
+      }
+      case 'SET_TRIP_DATES': {
+        const startDate = parseIsoDate(action.startDate);
+        const endDate = parseIsoDate(action.endDate);
+        if (startDate && endDate && startDate <= endDate) {
+          normalized.push({ type: action.type, startDate, endDate });
+        }
+        break;
+      }
+      case 'SET_PREFERENCES': {
+        const source = action.preferences && typeof action.preferences === 'object' && !Array.isArray(action.preferences)
+          ? action.preferences
+          : {};
+        const preferences = {};
+        for (const field of ['purpose', 'pace', 'budget']) {
+          if (typeof source[field] === 'string') preferences[field] = safeText(source[field], 160);
+        }
+        for (const field of ['accessibilityNeeds', 'dietaryNeeds', 'mustSeePlaces', 'interests']) {
+          if (Array.isArray(source[field])) {
+            preferences[field] = [...new Set(source[field]
+              .filter(value => typeof value === 'string')
+              .map(value => safeText(value, 160))
+              .filter(Boolean))].slice(0, 20);
+          }
+        }
+        if (Object.keys(preferences).length) {
+          normalized.push({
+            type: action.type,
+            preferences,
+            replaceFields: Array.isArray(action.replaceFields)
+              ? action.replaceFields.filter(field => Object.hasOwn(EMPTY_TRIP_PREFERENCES, field))
+              : []
+          });
+        }
+        break;
+      }
+      case 'ADD_DESTINATION': {
+        const source = action.destination && typeof action.destination === 'object' ? action.destination : {};
+        const name = safeText(source.name, 120);
+        if (name) {
+          normalized.push({
+            type: action.type,
+            destination: {
+              name,
+              location: safeText(source.location, 180),
+              category: safeText(source.category, 60) || 'place',
+              travelMinutes: Math.max(0, Math.min(1440, Number(source.travelMinutes) || 0))
+            }
+          });
+        }
+        break;
+      }
+      case 'REMOVE_DESTINATION': {
+        const name = safeText(action.name, 120);
+        if (name) normalized.push({ type: action.type, name });
+        break;
+      }
+      case 'ADD_TO_DAY': {
+        const name = safeText(action.name, 120);
+        const date = safeDay(action.date || action.day);
+        if (name && date) {
+          normalized.push({
+            type: action.type,
+            date,
+            name,
+            time: safeTime(action.time),
+            reminderMinutes: Math.max(0, Math.min(180, Number(action.reminderMinutes) || 0)),
+            location: safeText(action.location, 180),
+            reason: safeText(action.reason, 240)
+          });
+        }
+        break;
+      }
+      case 'REMOVE_FROM_DAY': {
+        const name = safeText(action.name, 120);
+        const date = safeDay(action.date || action.day);
+        if (name && date) normalized.push({ type: action.type, date, name });
+        break;
+      }
+      case 'MOVE_DESTINATION': {
+        const name = safeText(action.name, 120);
+        const fromDate = safeDay(action.fromDate || action.fromDay);
+        const toDate = safeDay(action.toDate || action.toDay);
+        if (name && fromDate && toDate) normalized.push({ type: action.type, name, fromDate, toDate });
+        break;
+      }
+      case 'CLEAR_DAY': {
+        const date = safeDay(action.date || action.day);
+        if (date) normalized.push({ type: action.type, date });
+        break;
+      }
+      case 'CLEAR_SCHEDULE':
+        normalized.push({ type: action.type });
+        break;
+      case 'SMART_SCHEDULE': {
+        const plan = Array.isArray(action.plan) ? action.plan.slice(0, 100).flatMap(item => {
+          if (!item || typeof item !== 'object') return [];
+          const name = safeText(item.name, 120);
+          const date = parseIsoDate(item.date);
+          if (!name || !date) return [];
+          return [{
+            name,
+            date,
+            time: safeTime(item.time),
+            reminderMinutes: Math.max(0, Math.min(180, Number(item.reminderMinutes) || 0)),
+            category: safeText(item.category, 60) || 'place',
+            location: safeText(item.location, 180),
+            travelMinutes: Math.max(0, Math.min(1440, Number(item.travelMinutes) || 0)),
+            reason: safeText(item.reason, 240)
+          }];
+        }) : [];
+        if (plan.length) normalized.push({ type: action.type, plan });
+        break;
+      }
+      case 'SET_SCHEDULE_TIME': {
+        const name = safeText(action.name, 120);
+        const date = safeDay(action.date || action.day);
+        if (name && date && safeTime(action.time)) {
+          normalized.push({
+            type: action.type,
+            date,
+            name,
+            time: safeTime(action.time),
+            reminderMinutes: Math.max(0, Math.min(180, Number(action.reminderMinutes) || 0)),
+            reason: safeText(action.reason, 240)
+          });
+        }
+        break;
+      }
+      default:
+        break;
+    }
   }
 
   return normalized;
@@ -259,7 +404,7 @@ export function inferTripPreferences(message = '') {
   const preferences = {};
 
   const purposeMatch = raw.match(/(?:my\s+)?(?:main\s+)?(?:reason|purpose|objective|goal)(?:\s+for\s+(?:my\s+)?stay)?\s+is\s+([^.;\n]+)/i)
-    || raw.match(/\b(?:i am|i'm|i will be|i’ll be|i'll be)\s+(?:there\s+)?for\s+([^.;\n]+)/i);
+    || raw.match(/\b(?:i am|i'm|i will be|i’ll be|i'll be)\s+(?:there\s+)?for\s+(vacation|a holiday|work|business|a conference|visiting family|a wedding|a layover|medical treatment)\b/i);
   if (purposeMatch) {
     preferences.purpose = purposeMatch[1]
       .replace(/\s+(?:and|but)\s+(?:i|we)\b.*$/i, '')
