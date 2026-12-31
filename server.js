@@ -14,11 +14,14 @@ import {
     inferTripPreferences,
     mergeTripPreferences,
     buildSmartSchedulePlan,
+    buildRequestedTripPlan,
     getMissingTripSetup,
     buildTripSetupQuestion,
     normalizeAssistantActions,
     getMatchingDatesForDayName,
     isPlaceDiscoveryRequest,
+    isTripPlanningRequest,
+    inferUpcomingNewYearDates,
     filterAlreadySavedPlaces,
     buildPlaceDiscoveryReply
 } from "./scheduler-logic.js";
@@ -323,6 +326,9 @@ function buildLocalRoamlyReply(message, scheduleData = {}) {
         .filter(entry => entry?.type === 'ai')
         .map(entry => entry.text);
     const tripContext = inferTripContext(text);
+    if (!tripContext.tripDates) {
+        tripContext.tripDates = inferUpcomingNewYearDates(scheduleData, text) || undefined;
+    }
     const preferenceUpdates = inferTripPreferences(text);
     const effectiveTrip = {
         ...scheduleData,
@@ -414,9 +420,9 @@ function buildLocalRoamlyReply(message, scheduleData = {}) {
         };
     }
 
-    if (/smart plan|build.*itinerary|plan.*trip|organize.*schedule/.test(lower)) {
-        const plan = buildSmartSchedulePlan({
-            ...scheduleData,
+    if (isTripPlanningRequest(text)) {
+        const plan = buildRequestedTripPlan(text, {
+            ...effectiveTrip,
             activityGoals,
             preferences: effectiveTrip.preferences
         }, Array.isArray(scheduleData.destinations) ? scheduleData.destinations : []);
@@ -424,13 +430,18 @@ function buildLocalRoamlyReply(message, scheduleData = {}) {
         if (plan.length) {
             const pace = effectiveTrip.preferences.pace || 'balanced';
             return {
-                reply: `I’ve organized ${plan.length} saved stop${plan.length === 1 ? '' : 's'} across your trip dates with a ${pace} pace. I’ve spaced the day out with planned times, and I kept your interests and saved preferences in mind. You can tell me to make the days lighter, fit in more, or move any stop.`,
+                reply: `Your ${plan.length} saved stop${plan.length === 1 ? '' : 's'} are now arranged across the trip at a ${pace} pace. I’ve added them to the schedule; you can ask me to move a stop or make a day lighter.`,
                 actions: [...actions, { type: 'SMART_SCHEDULE', plan }]
             };
         }
 
+        const missingSetup = getMissingTripSetup(effectiveTrip).missing;
+        if (missingSetup.length) {
+            return { reply: buildTripSetupQuestion(effectiveTrip), actions };
+        }
+
         return {
-            reply: `I can build that day-by-day plan as soon as I have ${!scheduleData.startDate || !scheduleData.endDate ? 'your trip start and end dates' : 'at least one saved destination'}. Share the missing detail or add a few stops, and I’ll arrange them around your ${effectiveTrip.preferences.pace || 'balanced'} pace${effectiveTrip.preferences.budget ? ` and ${effectiveTrip.preferences.budget} budget` : ''}.`,
+            reply: 'Your dates are set, but there are no saved stops to place yet. Ask me to find food, culture, or outdoor options, and I can add the best matches to your schedule.',
             actions
         };
     }
@@ -552,7 +563,7 @@ Keep the current trip as persistent memory. Ask for missing stay location, stay 
 
 Do not search, recommend new places, add new destinations, or schedule new activities until both the destination country and exact trip start and end dates are present in CURRENT COMPLETE TRIP DATA or explicitly supplied in the current request. Editing or removing existing trip items, answering questions, and saving preferences are allowed before planning starts. The main purpose of the stay is optional. If required setup is missing for a new plan, ask for only the missing setup information and return no planning, destination-add, or research actions.
 
-Sound like a helpful, natural conversational assistant: answer the latest message directly, be warm and matter-of-fact, and avoid canned greetings, repetitive acknowledgements (especially “Got it”), recapping unchanged trip facts, filler, and generic menus. Vary sentence openings and phrasing across turns; check RECENT CONVERSATION and do not reuse a recent reply template. Usually use 1–2 short sentences. When helpful, proactively suggest one concrete next step tailored to the traveler’s interests (for example, offer to shortlist food spots near their hotel and organize favorites by day); don’t just ask what they want to do. Ask at most one focused question, and never ask for details already provided. For recommendations, return 2–4 distinct candidates in the research array, prioritize saved interests and destination, and exclude places already in CURRENT COMPLETE TRIP DATA. Do not answer a direct request with a generic menu. Treat model-knowledge candidates as unverified; do not invent current venues, hours, ratings, prices, distances, or claim live lookup. Prefer live research when present. If no reliable candidates are available, say so briefly and propose a useful narrower search. When a user gives preferences, return a SET_PREFERENCES action; do not infer unstated facts. A preference statement alone is not a request to add a destination or schedule an activity. Use pace to shape itinerary density: relaxed means at most one stop daily, balanced up to two, packed up to three. Read RECENT CONVERSATION to resolve follow-ups and recover trip facts, but do not repeat the conversation back to the user. If ambiguous, clarify rather than guess. Manage only the current trip through supported actions; never claim to modify account settings, external bookings, or browser/device controls. Apply budget, dietary, accessibility, and must-see preferences when researching, but do not claim a place meets a constraint unless research verifies it. Be accurate, concise, and honest.
+Sound like a helpful, natural conversational assistant: answer the latest message directly, be warm and matter-of-fact, and avoid canned greetings, repetitive acknowledgements (especially “Got it”), recapping unchanged trip facts, filler, and generic menus. Vary sentence openings and phrasing across turns; check RECENT CONVERSATION and do not reuse a recent reply template. Usually use 1–2 short sentences. When helpful, proactively suggest one concrete next step tailored to the traveler’s interests (for example, offer to shortlist food spots near their hotel and organize favorites by day); don’t just ask what they want to do. Ask at most one focused question, and never ask for details already provided. For recommendations, return 2–4 distinct candidates in the research array, prioritize saved interests and destination, and exclude places already in CURRENT COMPLETE TRIP DATA. Do not answer a direct request with a generic menu. Treat model-knowledge candidates as unverified; do not invent current venues, hours, ratings, prices, distances, or claim live lookup. Prefer live research when present. If no reliable candidates are available, say so briefly and propose a useful narrower search. When a user gives preferences, return a SET_PREFERENCES action; do not infer unstated facts. A preference statement alone is not a request to add a destination or schedule an activity. Use pace to shape itinerary density: relaxed means at most one stop daily, balanced up to two, packed up to three. For any request to organize, arrange, build, or plan the trip/schedule/itinerary, return a SMART_SCHEDULE action covering the traveler’s saved destinations using exact dates inside the trip window; do not merely say that you will organize it. If the user also asks to find places, include verified researched places in the schedule when possible. Never claim a schedule was updated unless you return the action. If no stops are available, say so and offer to search; do not invent stops. Read RECENT CONVERSATION to resolve follow-ups and recover trip facts, but do not repeat the conversation back to the user. If ambiguous, clarify rather than guess. Manage only the current trip through supported actions; never claim to modify account settings, external bookings, or browser/device controls. Apply budget, dietary, accessibility, and must-see preferences when researching, but do not claim a place meets a constraint unless research verifies it. Be accurate, concise, and honest.
 
 Reply conversationally and return ONLY valid JSON with this shape:
 {"reply":"Your message","actions":[],"research":[],"suggestions":[]}
@@ -715,9 +726,13 @@ app.post("/api/roamly-jr", async (req, res) => {
         }
 
         const tripContext = inferTripContext(message);
+        if (!tripContext.tripDates) {
+            tripContext.tripDates = inferUpcomingNewYearDates(scheduleData || {}, message) || undefined;
+        }
         const preferenceUpdates = inferTripPreferences(message);
         const tripSetup = getMissingTripSetup(scheduleData || {}, tripContext);
-        const needsTripSetupForPlanning = /\b(add|find|search|show|recommend|suggest|schedule|plan|itinerary|nearby|must[- ]see)\b/i.test(message);
+        const needsTripSetupForPlanning = isTripPlanningRequest(message)
+            || /\b(add|find|search|show|recommend|suggest|schedule|itinerary|nearby|must[- ]see)\b/i.test(message);
 
         if (tripSetup.missing.length && needsTripSetupForPlanning) {
             const actions = [];
@@ -854,6 +869,42 @@ ${message}
                     .map(entry => entry.text)
             });
         }
+
+        const planningTrip = {
+            ...(scheduleData || {}),
+            country: tripSetup.country,
+            startDate: tripSetup.startDate,
+            endDate: tripSetup.endDate,
+            preferences: mergeTripPreferences(scheduleData?.preferences, preferenceUpdates)
+        };
+        const requestedPlan = isTripPlanningRequest(message)
+            ? buildRequestedTripPlan(message, planningTrip, isDiscoveryRequest ? liveResearch : [])
+            : [];
+
+        if (tripContext.tripDates?.startDate && tripContext.tripDates?.endDate
+            && (tripContext.tripDates.startDate !== scheduleData?.startDate
+                || tripContext.tripDates.endDate !== scheduleData?.endDate)) {
+            result.actions = result.actions.filter(action => action?.type !== 'SET_TRIP_DATES');
+            result.actions.push({
+                type: 'SET_TRIP_DATES',
+                startDate: tripContext.tripDates.startDate,
+                endDate: tripContext.tripDates.endDate
+            });
+        }
+
+        if (isTripPlanningRequest(message)) {
+            result.actions = result.actions.filter(action => action?.type !== 'SMART_SCHEDULE');
+            if (requestedPlan.length) {
+                result.actions.push({ type: 'SMART_SCHEDULE', plan: requestedPlan });
+                const planMessage = `I’ve placed ${requestedPlan.length} stop${requestedPlan.length === 1 ? '' : 's'} into your ${planningTrip.startDate} to ${planningTrip.endDate} schedule.`;
+                result.reply = isDiscoveryRequest && liveResearch.length
+                    ? `I found ${liveResearch.length} new option${liveResearch.length === 1 ? '' : 's'} and added ${requestedPlan.length} stop${requestedPlan.length === 1 ? '' : 's'} to your schedule. ${planMessage}`
+                    : `${planMessage} You can ask me to move a stop, change its time, or adjust the pace.`;
+            } else if (!isDiscoveryRequest || !research.length) {
+                result.reply = 'I can organize the trip, but there are no saved or verified stops to schedule yet. Ask me to find places that match your interests first.';
+            }
+        }
+
         const tripDates = {
             startDate: tripSetup.startDate || scheduleData?.startDate || '',
             endDate: tripSetup.endDate || scheduleData?.endDate || ''

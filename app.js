@@ -307,6 +307,8 @@ function escapeHtml(value) {
 }
 
 let expandedScheduleDay = null;
+let scheduleViewMonth = "";
+let scheduleViewTripId = null;
 
 function normalizeStoredEntry(entry) {
   return normalizeScheduleEntry(entry);
@@ -848,7 +850,12 @@ function getDateKey(date) {
 function getTripMonthDate(trip = currentTrip) {
   if (!trip) return new Date();
 
-  const source = trip.startDate || trip.tripDates?.startDate || new Date().toISOString().slice(0, 10);
+  if (scheduleViewTripId !== trip.id) {
+    scheduleViewTripId = trip.id;
+    scheduleViewMonth = "";
+  }
+
+  const source = scheduleViewMonth || trip.startDate || trip.tripDates?.startDate || new Date().toISOString().slice(0, 10);
   const parsed = new Date(`${source}T12:00:00`);
 
   if (Number.isNaN(parsed.getTime())) {
@@ -1072,10 +1079,16 @@ function addDestination(destination) {
 }
 
 function applySmartSchedule(plan = []) {
-  if (!currentTrip || !Array.isArray(plan) || !plan.length) return;
+  if (!currentTrip || !Array.isArray(plan) || !plan.length) return false;
 
   ensureTripStructure();
-  if (getMissingTripSetup(currentTrip).missing.length) return;
+  if (getMissingTripSetup(currentTrip).missing.length) return false;
+
+  const firstPlannedDate = plan.find(item => /^\d{4}-\d{2}-\d{2}$/.test(item?.date))?.date;
+  if (firstPlannedDate) {
+    scheduleViewTripId = currentTrip.id;
+    scheduleViewMonth = firstPlannedDate;
+  }
 
   plan.forEach(item => {
     if (!item || !item.name || !item.date) return;
@@ -1112,6 +1125,7 @@ function applySmartSchedule(plan = []) {
   saveCurrentTrip();
   renderDestinations();
   renderSchedule();
+  return true;
 }
 
 
@@ -1431,7 +1445,8 @@ function clearSchedule() {
 
 function applyAIActions(actions) {
 
-  if (!currentTrip || !Array.isArray(actions)) return;
+  const result = { scheduleApplied: false, scheduleRejected: false };
+  if (!currentTrip || !Array.isArray(actions)) return result;
 
   actions = normalizeAssistantActions(actions);
 
@@ -1599,7 +1614,9 @@ function applyAIActions(actions) {
       case "SMART_SCHEDULE":
 
         if (Array.isArray(action.plan)) {
-          applySmartSchedule(action.plan);
+          const applied = applySmartSchedule(action.plan);
+          result.scheduleApplied ||= applied;
+          result.scheduleRejected ||= !applied;
         }
 
         break;
@@ -1632,6 +1649,7 @@ function applyAIActions(actions) {
 
   renderDestinations();
   renderSchedule();
+  return result;
 }
 
 
@@ -1940,7 +1958,10 @@ async function sendChat() {
     }
 
     // ACTUALLY CHANGE THE TRIP
-    applyAIActions(data.actions);
+    const actionResult = applyAIActions(data.actions);
+    if (actionResult.scheduleRejected) {
+      data.reply = "I couldn't add the plan because this trip is missing its destination or valid start and end dates. Update those trip details and ask me to organize it again.";
+    }
 
     if (Array.isArray(data.research) && data.research.length) {
       addAIMessage(data.reply, true, data.suggestions || [], data.research);

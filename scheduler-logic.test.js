@@ -11,6 +11,9 @@ import {
   buildTripSetupQuestion,
   normalizeAssistantActions,
   isPlaceDiscoveryRequest,
+  isTripPlanningRequest,
+  buildRequestedTripPlan,
+  inferUpcomingNewYearDates,
   filterAlreadySavedPlaces,
   buildPlaceDiscoveryReply,
   assignActivityToDay,
@@ -43,14 +46,41 @@ test('inferTripContext captures stay, duration, and activity goals', () => {
 
 test('inferTripContext reads spoken New Year dates without mistaking them for a destination', () => {
   const result = inferTripContext(
-    'I will be staying there for five days starting in January first to January sixth in the new year.'
+    'I will be staying there for five days starting in January first to January sixth in the new year.',
+    new Date('2026-12-31T12:00:00Z')
   );
-  const nextYear = new Date().getFullYear() + 1;
 
   assert.equal(result.stayLocation, '');
   assert.equal(result.stayLengthDays, 5);
-  assert.equal(result.tripDates.startDate, `${nextYear}-01-01`);
-  assert.equal(result.tripDates.endDate, `${nextYear}-01-06`);
+  assert.equal(result.tripDates.startDate, '2027-01-01');
+  assert.equal(result.tripDates.endDate, '2027-01-06');
+});
+
+test('inferTripContext assigns yearless January dates to the upcoming New Year', () => {
+  const result = inferTripContext(
+    'from January 1st to January 6th',
+    new Date('2026-12-31T12:00:00Z')
+  );
+
+  assert.deepEqual(result.tripDates, { startDate: '2027-01-01', endDate: '2027-01-06' });
+});
+
+test('inferTripContext rolls a yearless December-to-January trip into the next year', () => {
+  const result = inferTripContext(
+    'from December 30 to January 2',
+    new Date('2026-06-01T12:00:00Z')
+  );
+
+  assert.deepEqual(result.tripDates, { startDate: '2026-12-30', endDate: '2027-01-02' });
+});
+
+test('New Year requests advance stale January trip dates to the upcoming year', () => {
+  const dates = inferUpcomingNewYearDates({
+    startDate: '2026-01-01',
+    endDate: '2026-01-06'
+  }, 'organize my trip for the new year', new Date('2026-12-31T12:00:00Z'));
+
+  assert.deepEqual(dates, { startDate: '2027-01-01', endDate: '2027-01-06' });
 });
 
 test('assignActivityToDay moves relaxing activities onto Tuesday', () => {
@@ -159,6 +189,31 @@ test('normalizeAssistantActions validates and constrains supported site operatio
 test('place discovery intent recognizes requests for additional stops', () => {
   assert.equal(isPlaceDiscoveryRequest('Can you suggest any more stops?'), true);
   assert.equal(isPlaceDiscoveryRequest('What is in my schedule?'), false);
+});
+
+test('trip planning intent recognizes conversational organize requests', () => {
+  assert.equal(isTripPlanningRequest('Can you organize my trip?'), true);
+  assert.equal(isTripPlanningRequest('Plan a trip for the New Year'), true);
+  assert.equal(isTripPlanningRequest('Find some restaurants'), false);
+});
+
+test('requested trip plan schedules saved and researched stops within the trip window', () => {
+  const plan = buildRequestedTripPlan('Organize my trip', {
+    country: 'Guyana',
+    startDate: '2027-01-01',
+    endDate: '2027-01-03',
+    preferences: { pace: 'balanced', interests: ['food'] },
+    destinations: [{ name: 'Saved Market', category: 'food', location: 'Georgetown' }]
+  }, [
+    { name: 'Verified Cafe', category: 'food', location: 'Georgetown' },
+    { name: 'Saved Market', category: 'food', location: 'Georgetown' }
+  ]);
+
+  assert.deepEqual(plan.map(item => item.name).sort(), ['Saved Market', 'Verified Cafe']);
+  assert.ok(plan.every(item => item.date >= '2027-01-01' && item.date <= '2027-01-03'));
+  assert.deepEqual(buildRequestedTripPlan('Organize my trip', {
+    country: 'Guyana', startDate: '2027-01-01', endDate: '2027-01-03', destinations: []
+  }), []);
 });
 
 test('place recommendations exclude existing and duplicate stops', () => {

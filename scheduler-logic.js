@@ -117,11 +117,41 @@ function parseIsoDate(value = '') {
   return date.toISOString().slice(0, 10);
 }
 
-function extractTripDateRange(rawMessage = '') {
+function resolveDateRangeYears(start, end, options = {}) {
+  if (!start || !end) return null;
+  const startDate = new Date(`${start}T12:00:00Z`);
+  const endDate = new Date(`${end}T12:00:00Z`);
+  const startYearExplicit = Boolean(options.startYearExplicit);
+  const endYearExplicit = Boolean(options.endYearExplicit);
+
+  if (endDate < startDate && !endYearExplicit) {
+    endDate.setUTCFullYear(endDate.getUTCFullYear() + 1);
+  } else if (endDate < startDate && !startYearExplicit) {
+    startDate.setUTCFullYear(startDate.getUTCFullYear() - 1);
+  }
+
+  if (!startYearExplicit && !endYearExplicit) {
+    const today = new Date(options.referenceDate || new Date());
+    today.setUTCHours(0, 0, 0, 0);
+    if (endDate < today) {
+      startDate.setUTCFullYear(startDate.getUTCFullYear() + 1);
+      endDate.setUTCFullYear(endDate.getUTCFullYear() + 1);
+    }
+  }
+
+  const startDateIso = startDate.toISOString().slice(0, 10);
+  const endDateIso = endDate.toISOString().slice(0, 10);
+  return startDateIso <= endDateIso
+    ? { startDate: startDateIso, endDate: endDateIso }
+    : null;
+}
+
+function extractTripDateRange(rawMessage = '', referenceDate = new Date()) {
   const text = String(rawMessage || '').trim();
+  const currentYear = referenceDate.getFullYear();
   const defaultYear = /\bnew year\b/i.test(text)
-    ? new Date().getFullYear() + 1
-    : new Date().getFullYear();
+    ? currentYear + 1
+    : currentYear;
   const isoMatch = text.match(/(?:from|between)\s+(\d{4}-\d{1,2}-\d{1,2})\s+(?:to|through|until|and)\s+(\d{4}-\d{1,2}-\d{1,2})/i);
   if (isoMatch) {
     const startDate = parseIsoDate(isoMatch[1]);
@@ -136,7 +166,12 @@ function extractTripDateRange(rawMessage = '') {
     const monthEnd = sameMonthMatch[4] || monthStart;
     const start = parseDateString(`${monthStart} ${sameMonthMatch[2]} ${year}`);
     const end = parseDateString(`${monthEnd} ${sameMonthMatch[5]} ${sameMonthMatch[6] || year}`);
-    if (start && end && start.iso <= end.iso) return { startDate: start.iso, endDate: end.iso };
+    const resolved = resolveDateRangeYears(start?.iso, end?.iso, {
+      startYearExplicit: Boolean(sameMonthMatch[3]),
+      endYearExplicit: Boolean(sameMonthMatch[6]),
+      referenceDate
+    });
+    if (resolved) return resolved;
   }
 
   const patterns = [
@@ -153,10 +188,12 @@ function extractTripDateRange(rawMessage = '') {
     const end = parseDateString(`${match[4] || match[1]} ${match[5] || match[2]} ${match[6] || match[3] || defaultYear}`);
 
     if (start && end) {
-      return {
-        startDate: start.iso,
-        endDate: end.iso
-      };
+      const resolved = resolveDateRangeYears(start.iso, end.iso, {
+        startYearExplicit: Boolean(match[3]),
+        endYearExplicit: Boolean(match[6]),
+        referenceDate
+      });
+      if (resolved) return resolved;
     }
   }
 
@@ -511,7 +548,7 @@ export function inferTripPreferences(message = '') {
   return preferences;
 }
 
-export function inferTripContext(message = '') {
+export function inferTripContext(message = '', referenceDate = new Date()) {
   const rawMessage = String(message || '').trim();
   const text = normalizeText(rawMessage);
 
@@ -528,7 +565,7 @@ export function inferTripContext(message = '') {
   const durationPattern = '(\\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|twenty[- ]one|twenty[- ]two|twenty[- ]three|twenty[- ]four|twenty[- ]five|twenty[- ]six|twenty[- ]seven|twenty[- ]eight|twenty[- ]nine|thirty|thirty[- ]one)';
   const stayLengthMatch = rawMessage.match(new RegExp(`for\\s+${durationPattern}\\s+(?:days?|nights?)|staying\\s+${durationPattern}\\s+(?:days?|nights?)|trip\\s+is\\s+${durationPattern}\\s+(?:days?|nights?)`, 'i'));
   const dayMatch = Object.entries(DAY_ALIASES).find(([key]) => text.includes(key));
-  const tripDates = extractTripDateRange(rawMessage);
+  const tripDates = extractTripDateRange(rawMessage, referenceDate);
 
   let hotel = hotelMatch ? hotelMatch[1].replace(/\s+/g, ' ').trim() : '';
   let stayLocation = (stayLocationMatch?.[1] || directCountryMatch?.[1] || '').replace(/\s+/g, ' ').trim();
@@ -725,6 +762,55 @@ export function buildPersonalizedTripNudge(trip = {}, activityGoals = [], previo
 
 export function isPlaceDiscoveryRequest(message = '') {
   return /\b(?:find|search|recommend|suggest|show(?:\s+me)?|nearby|where\s+can\s+i|places?\s+to|look\s+up|(?:any|some|more|other|additional)\s+(?:more\s+)?(?:stops?|places?|spots?|ideas?))\b/i.test(String(message || ''));
+}
+
+export function isTripPlanningRequest(message = '') {
+  const text = String(message || '').trim();
+  return /\b(?:smart\s+plan|build\s+(?:me\s+)?(?:an?\s+)?itinerary|(?:plan|organize|organise|arrange|create|make|put\s+together|map\s+out)\b.{0,50}\b(?:trip|itinerary|schedule|day[- ]by[- ]day|days?)|(?:trip|itinerary|schedule)\b.{0,35}\b(?:organize|organise|arrange|plan|build))\b/i.test(text);
+}
+
+export function buildRequestedTripPlan(message = '', trip = {}, additionalDestinations = []) {
+  if (!isTripPlanningRequest(message) || getMissingTripSetup(trip).missing.length) return [];
+
+  const saved = Array.isArray(trip.destinations) ? trip.destinations : [];
+  const seen = new Set();
+  const destinations = [...saved, ...(Array.isArray(additionalDestinations) ? additionalDestinations : [])]
+    .filter(destination => {
+      const name = String(destination?.name || '').trim().toLocaleLowerCase();
+      if (!name || seen.has(name)) return false;
+      seen.add(name);
+      return true;
+    });
+
+  return buildSmartSchedulePlan(trip, destinations);
+}
+
+export function inferUpcomingNewYearDates(trip = {}, message = '', referenceDate = new Date()) {
+  if (!/\bnew\s+year(?:'s)?\b/i.test(String(message || ''))) return null;
+
+  const startValue = parseIsoDate(trip.startDate || trip.tripDates?.startDate || '');
+  const endValue = parseIsoDate(trip.endDate || trip.tripDates?.endDate || '');
+  if (!startValue || !endValue) return null;
+
+  const start = new Date(`${startValue}T12:00:00Z`);
+  const end = new Date(`${endValue}T12:00:00Z`);
+  const startsNearNewYear = start.getUTCMonth() === 0 && start.getUTCDate() <= 15;
+  const crossesNewYear = start.getUTCMonth() === 11 && end.getUTCMonth() === 0 && end.getUTCDate() <= 15;
+  if (!startsNearNewYear && !crossesNewYear) return null;
+
+  const currentYear = referenceDate.getFullYear();
+  const isFirstWeekOfJanuary = referenceDate.getMonth() === 0 && referenceDate.getDate() <= 6;
+  const upcomingJanuaryYear = currentYear + (isFirstWeekOfJanuary ? 0 : 1);
+  const targetStartYear = crossesNewYear ? upcomingJanuaryYear - 1 : upcomingJanuaryYear;
+  const shiftYears = targetStartYear - start.getUTCFullYear();
+  if (shiftYears <= 0) return null;
+
+  start.setUTCFullYear(start.getUTCFullYear() + shiftYears);
+  end.setUTCFullYear(end.getUTCFullYear() + shiftYears);
+  return {
+    startDate: start.toISOString().slice(0, 10),
+    endDate: end.toISOString().slice(0, 10)
+  };
 }
 
 export function filterAlreadySavedPlaces(places = [], destinations = []) {
