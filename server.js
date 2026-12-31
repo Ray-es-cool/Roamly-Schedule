@@ -21,6 +21,7 @@ import {
     normalizeAssistantActions,
     getMatchingDatesForDayName,
     isPlaceDiscoveryRequest,
+    buildPlaceSearchQueries,
     isTripPlanningRequest,
     inferUpcomingNewYearDates,
     filterAlreadySavedPlaces,
@@ -143,7 +144,7 @@ async function searchFoursquarePlaces(query, location = "", coordinates = null) 
     try {
         const params = new URLSearchParams({
             query: query || "popular places",
-            limit: "3"
+            limit: "5"
         });
 
         if (coordinates && Number.isFinite(coordinates.lat) && Number.isFinite(coordinates.lng)) {
@@ -238,6 +239,7 @@ async function researchPlacesForTrip(message, tripContext = {}, scheduleData = {
         ? tripContext.activityGoals
         : (preferences.interests || scheduleData.activityGoals || []);
     const location = tripContext.stayLocation || scheduleData.country || "";
+    const hotel = tripContext.hotel || scheduleData.hotel || scheduleData.homePoint?.hotel || "";
     const userLocation = scheduleData.userLocation || scheduleData.currentLocation || tripContext.userLocation || null;
     const coordinates = userLocation && Number.isFinite(userLocation.lat) && Number.isFinite(userLocation.lng)
         ? { lat: userLocation.lat, lng: userLocation.lng }
@@ -254,19 +256,22 @@ async function researchPlacesForTrip(message, tripContext = {}, scheduleData = {
             userText.includes("mall") || userText.includes("shopping") || userText.includes("store") ? "shopping" : null
         ].filter(Boolean);
 
-    const queries = [];
+    const queries = buildPlaceSearchQueries(message, {
+        goals: searchableGoals,
+        location,
+        hotel,
+        preferences
+    });
 
-    if (!searchableGoals.length) {
+    if (!queries.length && !searchableGoals.length) {
         if (userText.includes("beach")) queries.push("best beaches");
         if (userText.includes("food")) queries.push("best food spots");
+        if (userText.includes("restaurant") || userText.includes("dining") || userText.includes("eat")) queries.push("restaurants and local cuisine");
         if (userText.includes("activity")) queries.push("popular activities");
         if (userText.includes("nature")) queries.push("nature trails");
         if (userText.includes("mall") || userText.includes("shopping") || userText.includes("store")) queries.push("nearby shopping mall");
     }
 
-    const dietaryQualifier = Array.isArray(preferences.dietaryNeeds) && preferences.dietaryNeeds.length
-        ? `${preferences.dietaryNeeds.join(" ")} `
-        : "";
     const accessibilityQualifier = Array.isArray(preferences.accessibilityNeeds) && preferences.accessibilityNeeds.length
         ? `${preferences.accessibilityNeeds.join(" ")} accessible `
         : "";
@@ -283,7 +288,6 @@ async function researchPlacesForTrip(message, tripContext = {}, scheduleData = {
 
     searchableGoals.forEach(goal => {
         if (goal === "beach" || goal === "relaxing") queries.push(`${accessibilityQualifier}${budgetQualifier}best beach and relaxed spots`);
-        if (goal === "food") queries.push(`${accessibilityQualifier}${budgetQualifier}${dietaryQualifier}restaurants and local food`);
         if (goal === "activity") queries.push(`${accessibilityQualifier}${budgetQualifier}popular activities and tours`);
         if (goal === "nature") queries.push(`${accessibilityQualifier}${budgetQualifier}nature parks and trails`);
         if (goal === "culture") queries.push(`${accessibilityQualifier}${budgetQualifier}culture and museum attractions`);
@@ -296,18 +300,26 @@ async function researchPlacesForTrip(message, tripContext = {}, scheduleData = {
         });
     }
 
-    const dedupedQueries = [...new Set(queries)].slice(0, 3);
+    const dedupedQueries = [...new Set(queries)].slice(0, 5);
 
     if (!dedupedQueries.length && !location && !coordinates) {
         return [];
     }
 
     const results = [];
+    const previouslySuggested = new Set([
+        ...(Array.isArray(scheduleData.destinations) ? scheduleData.destinations : []).map(place => place?.name),
+        ...(Array.isArray(scheduleData.chatHistory) ? scheduleData.chatHistory : [])
+            .flatMap(entry => Array.isArray(entry?.research) ? entry.research.map(place => place?.name) : [])
+    ].map(name => String(name || '').trim().toLocaleLowerCase()).filter(Boolean));
 
     for (const query of dedupedQueries.length ? dedupedQueries : ["top attractions"]) {
         const matches = await searchFoursquarePlaces(query, location, coordinates);
 
         for (const place of matches) {
+            const normalizedName = String(place.name || '').trim().toLocaleLowerCase();
+            if (!normalizedName || previouslySuggested.has(normalizedName)) continue;
+            previouslySuggested.add(normalizedName);
             results.push({
                 name: place.name,
                 location: place.location,
@@ -318,7 +330,7 @@ async function researchPlacesForTrip(message, tripContext = {}, scheduleData = {
         }
     }
 
-    return results.slice(0, 3);
+    return results.slice(0, 8);
 }
 function buildLocalRoamlyReply(message, scheduleData = {}) {
     const text = String(message || '').trim();
@@ -888,6 +900,7 @@ ${message}
                     ? tripContext.activityGoals
                     : scheduleData?.preferences?.interests || [],
                 query: message,
+                searchConfigured: Boolean(foursquareApiKey),
                 previousReplies: (Array.isArray(scheduleData?.chatHistory) ? scheduleData.chatHistory : [])
                     .filter(entry => entry?.type === 'ai')
                     .map(entry => entry.text)

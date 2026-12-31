@@ -812,6 +812,50 @@ export function isPlaceDiscoveryRequest(message = '') {
   return /\b(?:find|search|recommend|suggest|show(?:\s+me)?|nearby|where\s+can\s+i|places?\s+to|look\s+up|(?:any|some|more|other|additional)\s+(?:more\s+)?(?:stops?|places?|spots?|ideas?))\b/i.test(String(message || ''));
 }
 
+export function buildPlaceSearchQueries(message = '', context = {}) {
+  const text = String(message || '').toLowerCase();
+  const goals = Array.isArray(context.goals) ? context.goals : [];
+  const preferences = context.preferences || {};
+  const location = String(context.location || '').trim();
+  const hotel = String(context.hotel || '').trim();
+  const budget = String(preferences.budget || '').trim();
+  const dietary = Array.isArray(preferences.dietaryNeeds) ? preferences.dietaryNeeds.join(' ') : '';
+  const accessibility = Array.isArray(preferences.accessibilityNeeds) ? preferences.accessibilityNeeds.join(' ') : '';
+  const qualifiers = [dietary, accessibility, budget].filter(Boolean).join(' ');
+  const foodIntent = goals.includes('food')
+    || /\b(?:food|eat|restaurant|restaurants|dining|cuisine|meal|meals|dish|dishes|cafe|cafes|coffee|breakfast|lunch|dinner)\b/.test(text);
+
+  if (foodIntent) {
+    const cuisineByCountry = {
+      guyana: 'Guyanese',
+      'trinidad and tobago': 'Trinidadian',
+      jamaica: 'Jamaican',
+      barbados: 'Bajan',
+      japan: 'Japanese',
+      italy: 'Italian',
+      mexico: 'Mexican',
+      thailand: 'Thai',
+      india: 'Indian'
+    };
+    const cuisine = cuisineByCountry[location.toLowerCase()];
+    const candidates = [
+      `${qualifiers} restaurants`.trim(),
+      cuisine ? `${qualifiers} ${cuisine} food and local restaurants`.trim() : `${qualifiers} local food and popular eateries`.trim(),
+      `${qualifiers} cafes and casual dining${hotel ? ` near ${hotel}` : ''}`.trim()
+    ];
+    return [...new Set(candidates.filter(Boolean))];
+  }
+
+  if (goals.includes('culture') || /\b(?:culture|museum|historic|history|art)\b/.test(text)) {
+    return [`${qualifiers} museums and historic sites`.trim(), `${qualifiers} local culture and heritage`.trim(), `${qualifiers} art galleries and markets`.trim()];
+  }
+  if (goals.includes('nature') || /\b(?:nature|park|parks|trail|trails|hike|hiking)\b/.test(text)) {
+    return [`${qualifiers} parks and nature reserves`.trim(), `${qualifiers} hiking trails and gardens`.trim(), `${qualifiers} outdoor nature activities`.trim()];
+  }
+
+  return [];
+}
+
 export function isTripPlanningRequest(message = '') {
   const text = String(message || '').trim();
   return /\b(?:smart\s+plan|build\s+(?:me\s+)?(?:an?\s+)?itinerary|(?:plan|organize|organise|arrange|create|make|put\s+together|map\s+out)\b.{0,50}\b(?:trip|itinerary|schedule|day[- ]by[- ]day|days?)|(?:trip|itinerary|schedule)\b.{0,35}\b(?:organize|organise|arrange|plan|build))\b/i.test(text);
@@ -879,6 +923,7 @@ export function filterAlreadySavedPlaces(places = [], destinations = []) {
 export function buildPlaceDiscoveryReply(places = [], context = {}) {
   const options = Array.isArray(places) ? places : [];
   const country = String(context.country || '').trim();
+  const location = country;
   const interests = Array.isArray(context.interests) ? context.interests.filter(Boolean) : [];
   const locationText = country ? ` in ${country}` : '';
   const recent = (Array.isArray(context.previousReplies) ? context.previousReplies : [])
@@ -888,13 +933,26 @@ export function buildPlaceDiscoveryReply(places = [], context = {}) {
   if (!options.length) {
     const restaurantSearch = /restaurant|food|dining|eat|meal/i.test(String(context.query || ''));
     const narrowingIdeas = restaurantSearch
-      ? 'Guyanese cooking, cafes near your hotel, or a neighborhood you want to explore'
-      : 'restaurants, cultural spots, or outdoor activities';
-    const replies = [
-      `The live search didn’t return reliable new listings${locationText}, so I won’t make up places. I can try ${narrowingIdeas} instead—which sounds useful?`,
-      `No dependable matches came back${locationText} this time. Want me to narrow it to ${narrowingIdeas}?`,
-      `I don’t have verified new options to show yet${locationText}. I can refine the search around ${narrowingIdeas}—what should I try first?`
-    ];
+      ? (location.toLowerCase() === 'guyana'
+        ? 'Guyanese cooking, Georgetown restaurants, or cafes near your hotel'
+        : 'local cuisine, restaurants near your hotel, or a specific neighborhood')
+      : 'local food, cultural spots, or outdoor activities';
+    const replies = context.searchConfigured === false
+      ? [
+        `Live restaurant search isn’t connected right now, so I can’t verify venue listings${locationText}. I can still help narrow your search to ${narrowingIdeas}; which would be most useful?`,
+        `I can’t reach verified place listings at the moment${locationText}. Should I focus on ${narrowingIdeas} while we try again?`,
+        `The live places service is unavailable, and I don’t want to invent restaurant names${locationText}. Tell me whether to focus on ${narrowingIdeas}.`,
+        `I don’t have access to current restaurant listings right now${locationText}. I can refine the search around ${narrowingIdeas} if you like.`
+      ]
+      : [
+        `I checked several restaurant searches but didn’t get reliable new listings${locationText}. I can try ${narrowingIdeas} next—which direction sounds best?`,
+        `The first searches didn’t surface verified places${locationText}. Let’s try a different angle: ${narrowingIdeas}. Which should I search?`,
+        `I’ve broadened the search, but don’t have dependable listings to show${locationText}. Want me to target ${narrowingIdeas}?`,
+        `No reliable new restaurant matches came back${locationText}, so I won’t guess at names. I can search specifically for ${narrowingIdeas}.`,
+        `I’m not seeing verified options yet${locationText}. A more focused search for ${narrowingIdeas} may work better—what should I try?`,
+        `Those searches came up empty${locationText}. I can switch to ${narrowingIdeas} rather than repeat the same search.`,
+        `I couldn’t verify fresh listings${locationText}. Let’s change the search to ${narrowingIdeas}; which one should I start with?`
+      ];
     const turn = recent.length % replies.length;
     const ordered = [...replies.slice(turn), ...replies.slice(0, turn)];
     return ordered.find(reply => !recent.includes(reply.toLowerCase())) || ordered[0];
@@ -912,7 +970,11 @@ export function buildPlaceDiscoveryReply(places = [], context = {}) {
   const replies = [
     `I found ${namesText}${locationText}. Want me to add your favorites to the trip, or arrange them across your travel dates?${verificationNote}`,
     `Here are ${options.length} possibilities${locationText}: ${namesText}. Pick one and I can add it, or I can help spread your favorites across the schedule.${verificationNote}`,
-    `${namesText} look like options to explore${locationText}. Should I put any on your trip, or help organize them into your days?${verificationNote}`
+    `${namesText} look like options to explore${locationText}. Should I put any on your trip, or help organize them into your days?${verificationNote}`,
+    `I found a few fresh listings${locationText}: ${namesText}. Tell me which appeal to you and I’ll add them to your itinerary.${verificationNote}`,
+    `A new set of ideas${locationText}: ${namesText}. I can save your picks and place them on open days.${verificationNote}`,
+    `Try these${locationText}: ${namesText}. Want them added to your trip, or should I find another kind of spot?${verificationNote}`,
+    `These listings may fit${locationText}: ${namesText}. Choose any favorites and I’ll work them into your schedule.${verificationNote}`
   ];
   const turn = recent.length % replies.length;
   const ordered = [...replies.slice(turn), ...replies.slice(0, turn)];

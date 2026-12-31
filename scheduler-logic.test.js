@@ -15,6 +15,7 @@ import {
   isTripPlanningRequest,
   buildRequestedTripPlan,
   inferUpcomingNewYearDates,
+  buildPlaceSearchQueries,
   filterAlreadySavedPlaces,
   buildPlaceDiscoveryReply,
   assignActivityToDay,
@@ -224,6 +225,21 @@ test('place discovery intent recognizes requests for additional stops', () => {
   assert.equal(isPlaceDiscoveryRequest('What is in my schedule?'), false);
 });
 
+test('restaurant searches try several cuisine-aware queries instead of repeating one generic search', () => {
+  const queries = buildPlaceSearchQueries('Can you suggest restaurants?', {
+    goals: ['food'],
+    location: 'Guyana',
+    hotel: 'Marriott Hotel',
+    preferences: { dietaryNeeds: ['vegetarian'], budget: 'budget-friendly' }
+  });
+
+  assert.equal(queries.length, 3);
+  assert.match(queries[0], /vegetarian.*budget-friendly.*restaurants/i);
+  assert.match(queries[1], /Guyanese/i);
+  assert.match(queries[2], /cafes.*Marriott Hotel/i);
+  assert.equal(new Set(queries).size, queries.length);
+});
+
 test('trip planning intent recognizes conversational organize requests', () => {
   assert.equal(isTripPlanningRequest('Can you organize my trip?'), true);
   assert.equal(isTripPlanningRequest('Plan a trip for the New Year'), true);
@@ -282,6 +298,36 @@ test('empty restaurant search suggests useful ways to refine the search', () => 
   assert.match(reply, /Guyanese cooking|cafes near your hotel/i);
   assert.match(reply, /won’t make up|verified|reliable/i);
   assert.doesNotMatch(reply, /beaches, or museums/i);
+});
+
+test('repeated empty restaurant searches do not return the same canned reply', () => {
+  const context = {
+    country: 'Guyana',
+    query: 'suggest restaurants in Guyana',
+    searchConfigured: true
+  };
+  const first = buildPlaceDiscoveryReply([], context);
+  const second = buildPlaceDiscoveryReply([], { ...context, previousReplies: [first] });
+  const repeated = buildPlaceDiscoveryReply([], {
+    ...context,
+    previousReplies: Array(6).fill(first)
+  });
+
+  assert.notEqual(second, first);
+  assert.notEqual(repeated, first);
+  assert.match(first, /restaurant|search/i);
+  assert.doesNotMatch(first, /beaches, cultural spots/i);
+});
+
+test('restaurant search says when live listings are not configured', () => {
+  const reply = buildPlaceDiscoveryReply([], {
+    country: 'Guyana',
+    query: 'find restaurants',
+    searchConfigured: false
+  });
+
+  assert.match(reply, /live restaurant search isn’t connected|live places service is unavailable|current restaurant listings/i);
+  assert.match(reply, /Guyana/i);
 });
 
 test('inferTripPreferences captures explicit trip pace, budget, access, diet, and must-sees', () => {
