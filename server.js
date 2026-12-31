@@ -17,7 +17,10 @@ import {
     getMissingTripSetup,
     buildTripSetupQuestion,
     normalizeAssistantActions,
-    getMatchingDatesForDayName
+    getMatchingDatesForDayName,
+    isPlaceDiscoveryRequest,
+    filterAlreadySavedPlaces,
+    buildPlaceDiscoveryReply
 } from "./scheduler-logic.js";
 
 dotenv.config({ override: true });
@@ -320,6 +323,10 @@ function buildLocalRoamlyReply(message, scheduleData = {}) {
     const preferenceUpdates = inferTripPreferences(text);
     const effectiveTrip = {
         ...scheduleData,
+        country: tripContext.stayLocation || scheduleData.country || scheduleData.homePoint?.country || '',
+        startDate: tripContext.tripDates?.startDate || scheduleData.startDate || '',
+        endDate: tripContext.tripDates?.endDate || scheduleData.endDate || '',
+        stayLengthDays: tripContext.stayLengthDays || scheduleData.stayLengthDays,
         preferences: mergeTripPreferences(scheduleData.preferences, preferenceUpdates)
     };
     const activityGoals = tripContext.activityGoals?.length
@@ -465,7 +472,7 @@ function buildLocalRoamlyReply(message, scheduleData = {}) {
 
     if (/\b(find|search|recommend|suggest|show|nearby|where can i|places to|look up)\b/.test(lower)) {
         return {
-            reply: `I’ll look for options around ${stayText || 'your trip destination'} that fit what you asked for${activityGoals.length ? `, with your interest in ${activityGoals.join(' and ')} in mind` : ''}. I’ll show the results here so you can choose which ones to save to your trip.`,
+            reply: `You’re looking for more than the ${Array.isArray(scheduleData.destinations) ? scheduleData.destinations.length : 0} stop${Array.isArray(scheduleData.destinations) && scheduleData.destinations.length === 1 ? '' : 's'} already saved. I’ll look for additional options in ${stayText || 'your destination'}${activityGoals.length ? ` that fit your interest in ${activityGoals.join(' and ')}` : ''}; I won’t repeat places already on your list.`,
             actions
         };
     }
@@ -526,7 +533,7 @@ function buildLocalRoamlyReply(message, scheduleData = {}) {
     return {
         reply: contextDetails.length || Object.keys(preferenceUpdates).length
             ? buildPersonalizedTripNudge(effectiveTrip, activityGoals)
-            : 'I can help you turn a few trip details into a plan that actually fits you. Tell me where you’ll be staying and your dates (or how many days you have), then share what you enjoy—such as beaches, local food, nature, culture, or a relaxed mix. If budget, mobility, dietary needs, or a must-see place should shape the recommendations, include that too; I’ll avoid guessing about details you haven’t shared.',
+            : 'Sure—where are you going, when, and what would you enjoy doing?',
         actions
     };
 }
@@ -542,7 +549,7 @@ Keep the current trip as persistent memory. Ask for missing stay location, stay 
 
 Do not search, recommend new places, add new destinations, or schedule new activities until both the destination country and exact trip start and end dates are present in CURRENT COMPLETE TRIP DATA or explicitly supplied in the current request. Editing or removing existing trip items, answering questions, and saving preferences are allowed before planning starts. The main purpose of the stay is optional. If required setup is missing for a new plan, ask for only the missing setup information and return no planning, destination-add, or research actions.
 
-Make replies feel like a thoughtful travel planner, not a status notification. Use the user's saved trip details and preferences directly, acknowledge what is already planned, and do not ask for information they have already provided. For ordinary replies, give a useful explanation in 3–5 complete sentences: explain what you understood or changed, why it helps their trip, and suggest one practical next step. When trip details are incomplete, ask one focused, natural question. When a user gives preferences, return a SET_PREFERENCES action; do not infer facts they did not state. A preference statement alone is not a request to add a destination or schedule an activity. Use the user's pace to shape itinerary density: relaxed means at most one stop daily, balanced up to two, packed up to three. Read RECENT CONVERSATION to resolve follow-ups and extract trip facts already given. If ambiguous, clarify rather than guess. You may manage only the current trip fields and actions below, never claim to modify account settings, external bookings, or browser/device controls. Use budget, dietary, accessibility, and must-see preferences to refine searches where possible, but do not claim a place meets a constraint unless research verifies it. Be warm, specific, and honest; do not invent venues, hours, ratings, or distances.
+Sound like a helpful, natural conversational assistant: answer the latest message directly, be warm but matter-of-fact, and avoid canned greetings, repeated trip summaries, filler, or unsolicited menus. Usually reply in 1–2 short sentences; explain only what is useful, and ask at most one focused question when needed. Reuse saved details silently unless acknowledging a newly changed detail helps; never ask for information already provided. For recommendations, return 2–4 distinct candidates in the research array, prioritize saved interests and destination, and exclude places already in CURRENT COMPLETE TRIP DATA. Do not answer a direct request with a generic menu. Treat model-knowledge candidates as unverified; do not invent current hours, ratings, prices, distances, or claim live lookup. Prefer live research when present. If no reliable candidates are available, say so briefly and ask one useful narrowing question. When a user gives preferences, return a SET_PREFERENCES action; do not infer unstated facts. A preference statement alone is not a request to add a destination or schedule an activity. Use pace to shape itinerary density: relaxed means at most one stop daily, balanced up to two, packed up to three. Read RECENT CONVERSATION to resolve follow-ups and recover trip facts, but do not repeat the conversation back to the user. If ambiguous, clarify rather than guess. Manage only the current trip through supported actions; never claim to modify account settings, external bookings, or browser/device controls. Apply budget, dietary, accessibility, and must-see preferences when researching, but do not claim a place meets a constraint unless research verifies it. Be accurate, concise, and honest.
 
 Reply conversationally and return ONLY valid JSON with this shape:
 {"reply":"Your message","actions":[],"research":[],"suggestions":[]}
@@ -752,22 +759,20 @@ app.post("/api/roamly-jr", async (req, res) => {
             ])]
         });
 
+        const { chatHistory = [], ...tripDataForPrompt } = scheduleData || {};
         const prompt = `
 ${ROAMLY_JR_INSTRUCTIONS}
 
 CURRENT COMPLETE TRIP DATA:
-${JSON.stringify(scheduleData || {}, null, 2)}
+${JSON.stringify(tripDataForPrompt, null, 2)}
 
 RECENT CONVERSATION (oldest to newest):
-${JSON.stringify((Array.isArray(scheduleData?.chatHistory) ? scheduleData.chatHistory : []).slice(-12).map(entry => ({
+${JSON.stringify((Array.isArray(chatHistory) ? chatHistory : []).slice(-8).map(entry => ({
     role: entry.type === 'ai' ? 'assistant' : 'user',
-    text: String(entry.text || '').slice(0, 1200),
-    recommendations: Array.isArray(entry.research) ? entry.research.slice(0, 6).map(place => ({
-        name: String(place.name || '').slice(0, 120),
-        location: String(place.location || '').slice(0, 180),
-        category: String(place.category || '').slice(0, 60),
-        summary: String(place.summary || '').slice(0, 300)
-    })) : []
+    text: String(entry.text || '').slice(0, 700),
+    recommendedPlaces: Array.isArray(entry.research)
+        ? entry.research.slice(0, 4).map(place => String(place.name || '').slice(0, 100))
+        : []
 })), null, 2)}
 
 TRIP CONTEXT FOUND IN THE MESSAGE:
@@ -783,7 +788,7 @@ USER REQUEST:
 ${message}
 `;
 
-        const isDiscoveryRequest = /\b(find|search|recommend|suggest|show me|nearby|where can i|places to|look up)\b/i.test(message);
+        const isDiscoveryRequest = isPlaceDiscoveryRequest(message);
         const liveResearch = isDiscoveryRequest
             ? await researchPlacesForTrip(message, tripContext, {
                 ...(scheduleData || {}),
@@ -825,9 +830,23 @@ ${message}
             }
         }
 
-        const research = Array.isArray(result.research) && result.research.length
-            ? result.research
-            : liveResearch;
+        const existingDestinations = Array.isArray(scheduleData?.destinations) ? scheduleData.destinations : [];
+        const research = liveResearch.length
+            ? filterAlreadySavedPlaces(liveResearch, existingDestinations)
+            : filterAlreadySavedPlaces(Array.isArray(result.research) ? result.research.slice(0, 4).map(place => ({
+                ...place,
+                summary: `${place.summary || 'Suggested based on your trip details.'} ${place.source ? '' : 'AI suggestion — please verify current details before you go.'}`.trim(),
+                source: place.source || 'assistant_suggestion'
+            })) : [], existingDestinations);
+
+        if (isDiscoveryRequest) {
+            result.reply = buildPlaceDiscoveryReply(research, {
+                country: tripContext.stayLocation || scheduleData?.country,
+                interests: tripContext.activityGoals?.length
+                    ? tripContext.activityGoals
+                    : scheduleData?.preferences?.interests || []
+            });
+        }
         const tripDates = {
             startDate: tripSetup.startDate || scheduleData?.startDate || '',
             endDate: tripSetup.endDate || scheduleData?.endDate || ''

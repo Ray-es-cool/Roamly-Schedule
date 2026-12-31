@@ -50,16 +50,44 @@ const MONTHS = {
   jan: 0, feb: 1, mar: 2, apr: 3, jun: 5, jul: 6, aug: 7, sep: 8, sept: 8, oct: 9, nov: 10, dec: 11
 };
 
+const ORDINAL_DAYS = {
+  first: 1, second: 2, third: 3, fourth: 4, fifth: 5, sixth: 6,
+  seventh: 7, eighth: 8, ninth: 9, tenth: 10, eleventh: 11, twelfth: 12,
+  thirteenth: 13, fourteenth: 14, fifteenth: 15, sixteenth: 16,
+  seventeenth: 17, eighteenth: 18, nineteenth: 19, twentieth: 20,
+  'twenty first': 21, 'twenty-first': 21, 'twenty second': 22, 'twenty-second': 22,
+  'twenty third': 23, 'twenty-third': 23, 'twenty fourth': 24, 'twenty-fourth': 24,
+  'twenty fifth': 25, 'twenty-fifth': 25, 'twenty sixth': 26, 'twenty-sixth': 26,
+  'twenty seventh': 27, 'twenty-seventh': 27, 'twenty eighth': 28, 'twenty-eighth': 28,
+  'twenty ninth': 29, 'twenty-ninth': 29, 'thirtieth': 30,
+  'thirty first': 31, 'thirty-first': 31
+};
+
+const NUMBER_WORDS = {
+  one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7,
+  eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, thirteen: 13,
+  fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18,
+  nineteen: 19, twenty: 20, 'twenty one': 21, 'twenty-one': 21,
+  'twenty two': 22, 'twenty-two': 22, 'twenty three': 23, 'twenty-three': 23,
+  'twenty four': 24, 'twenty-four': 24, 'twenty five': 25, 'twenty-five': 25,
+  'twenty six': 26, 'twenty-six': 26, 'twenty seven': 27, 'twenty-seven': 27,
+  'twenty eight': 28, 'twenty-eight': 28, 'twenty nine': 29, 'twenty-nine': 29,
+  thirty: 30, 'thirty one': 31, 'thirty-one': 31
+};
+
+const DATE_DAY_PATTERN = '(?:\\d{1,2}|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|thirteenth|fourteenth|fifteenth|sixteenth|seventeenth|eighteenth|nineteenth|twentieth|twenty[- ]first|twenty[- ]second|twenty[- ]third|twenty[- ]fourth|twenty[- ]fifth|twenty[- ]sixth|twenty[- ]seventh|twenty[- ]eighth|twenty[- ]ninth|thirtieth|thirty[- ]first)';
+
 function parseDateString(dateText = '') {
   const text = String(dateText || '').trim();
   if (!text) return null;
 
-  const match = text.match(/(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\s+(\d{1,2})(?:,)?\s*(\d{4})?/i);
+  const match = text.match(new RegExp(`(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\\s+(${DATE_DAY_PATTERN})(?:st|nd|rd|th)?(?:,)?\\s*(\\d{4})?`, 'i'));
 
   if (!match) return null;
 
   const month = MONTHS[match[1].toLowerCase()];
-  const day = Number(match[2]);
+  const dayText = match[2].toLowerCase().replace(/-/g, ' ');
+  const day = Number(match[2]) || ORDINAL_DAYS[dayText] || 0;
   const year = Number(match[3] || new Date().getFullYear());
 
   if (Number.isNaN(month) || Number.isNaN(day) || Number.isNaN(year)) {
@@ -91,6 +119,9 @@ function parseIsoDate(value = '') {
 
 function extractTripDateRange(rawMessage = '') {
   const text = String(rawMessage || '').trim();
+  const defaultYear = /\bnew year\b/i.test(text)
+    ? new Date().getFullYear() + 1
+    : new Date().getFullYear();
   const isoMatch = text.match(/(?:from|between)\s+(\d{4}-\d{1,2}-\d{1,2})\s+(?:to|through|until|and)\s+(\d{4}-\d{1,2}-\d{1,2})/i);
   if (isoMatch) {
     const startDate = parseIsoDate(isoMatch[1]);
@@ -98,10 +129,10 @@ function extractTripDateRange(rawMessage = '') {
     if (startDate && endDate && startDate <= endDate) return { startDate, endDate };
   }
 
-  const sameMonthMatch = text.match(/(?:from\s+)?(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\s+(\d{1,2})(?:st|nd|rd|th)?(?:,)?\s*(\d{4})?\s*(?:to|through|until|[-–])\s*(?:(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\s+)?(\d{1,2})(?:st|nd|rd|th)?(?:,)?\s*(\d{4})?/i);
+  const sameMonthMatch = text.match(new RegExp(`(?:from\\s+|starting\\s+(?:on|in)\\s+|beginning\\s+(?:on|in)\\s+)?(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\\s+(${DATE_DAY_PATTERN})(?:st|nd|rd|th)?(?:,)?\\s*(\\d{4})?\\s*(?:to|through|until|[-–])\\s*(?:(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\\s+)?(${DATE_DAY_PATTERN})(?:st|nd|rd|th)?(?:,)?\\s*(\\d{4})?`, 'i'));
   if (sameMonthMatch) {
     const monthStart = sameMonthMatch[1];
-    const year = sameMonthMatch[3] || sameMonthMatch[6] || new Date().getFullYear();
+    const year = sameMonthMatch[3] || sameMonthMatch[6] || defaultYear;
     const monthEnd = sameMonthMatch[4] || monthStart;
     const start = parseDateString(`${monthStart} ${sameMonthMatch[2]} ${year}`);
     const end = parseDateString(`${monthEnd} ${sameMonthMatch[5]} ${sameMonthMatch[6] || year}`);
@@ -109,7 +140,7 @@ function extractTripDateRange(rawMessage = '') {
   }
 
   const patterns = [
-    /(?:from|starting\s+on|beginning\s+on)\s+(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\s+(\d{1,2})(?:,)?\s*(\d{4})?\s+(?:to|through|until|and)\s+(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\s+(\d{1,2})(?:,)?\s*(\d{4})?/i,
+    /(?:from|starting\s+(?:on|in)|beginning\s+(?:on|in))\s+(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\s+(\d{1,2})(?:,)?\s*(\d{4})?\s+(?:to|through|until|and)\s+(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\s+(\d{1,2})(?:,)?\s*(\d{4})?/i,
     /(?:between)\s+(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\s+(\d{1,2})(?:,)?\s*(\d{4})?\s+(?:and|to)\s+(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\s+(\d{1,2})(?:,)?\s*(\d{4})?/i,
     /(?:from|starting\s+on|beginning\s+on)\s+(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\s+(\d{1,2})(?:,)?\s*(\d{4})?\s*[-–]\s*(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\s+(\d{1,2})(?:,)?\s*(\d{4})?/i
   ];
@@ -118,8 +149,8 @@ function extractTripDateRange(rawMessage = '') {
     const match = text.match(pattern);
     if (!match) continue;
 
-    const start = parseDateString(`${match[1]} ${match[2]} ${match[3] || new Date().getFullYear()}`);
-    const end = parseDateString(`${match[4] || match[1]} ${match[5] || match[2]} ${match[6] || match[3] || new Date().getFullYear()}`);
+    const start = parseDateString(`${match[1]} ${match[2]} ${match[3] || defaultYear}`);
+    const end = parseDateString(`${match[4] || match[1]} ${match[5] || match[2]} ${match[6] || match[3] || defaultYear}`);
 
     if (start && end) {
       return {
@@ -494,12 +525,17 @@ export function inferTripContext(message = '') {
   const directCountryMatch = rawMessage.match(directCountryPattern)
     || rawMessage.match(travelToPattern)
     || rawMessage.match(directInCountryPattern);
-  const stayLengthMatch = rawMessage.match(/for\s+(\d+)\s+(?:days?|nights?)|staying\s+(\d+)\s+(?:days?|nights?)|trip\s+is\s+(\d+)\s+(?:days?|nights?)/i);
+  const durationPattern = '(\\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|twenty[- ]one|twenty[- ]two|twenty[- ]three|twenty[- ]four|twenty[- ]five|twenty[- ]six|twenty[- ]seven|twenty[- ]eight|twenty[- ]nine|thirty|thirty[- ]one)';
+  const stayLengthMatch = rawMessage.match(new RegExp(`for\\s+${durationPattern}\\s+(?:days?|nights?)|staying\\s+${durationPattern}\\s+(?:days?|nights?)|trip\\s+is\\s+${durationPattern}\\s+(?:days?|nights?)`, 'i'));
   const dayMatch = Object.entries(DAY_ALIASES).find(([key]) => text.includes(key));
   const tripDates = extractTripDateRange(rawMessage);
 
   let hotel = hotelMatch ? hotelMatch[1].replace(/\s+/g, ' ').trim() : '';
   let stayLocation = (stayLocationMatch?.[1] || directCountryMatch?.[1] || '').replace(/\s+/g, ' ').trim();
+
+  if (/\bin the new year\b/i.test(rawMessage) && /^new year$/i.test(stayLocation)) {
+    stayLocation = '';
+  }
 
   if (stayLocation) {
     const locationMatch = stayLocation.match(/(?:in|near|around|at)\s+(.*)$/i);
@@ -515,7 +551,9 @@ export function inferTripContext(message = '') {
   }
 
   const stayLengthDays = stayLengthMatch
-    ? Number(stayLengthMatch[1] || stayLengthMatch[2] || stayLengthMatch[3])
+    ? (Number(stayLengthMatch[1] || stayLengthMatch[2] || stayLengthMatch[3])
+      || NUMBER_WORDS[String(stayLengthMatch[1] || stayLengthMatch[2] || stayLengthMatch[3]).toLowerCase().replace(/\s+/g, ' ')]
+      || undefined)
     : (tripDates && tripDates.startDate && tripDates.endDate
       ? Math.round((new Date(tripDates.endDate) - new Date(tripDates.startDate)) / 86400000) + 1
       : undefined);
@@ -604,7 +642,7 @@ export function buildFollowUpQuestion(context = {}) {
   }
 
   if (!missing.length) {
-    return 'Do you want me to look up beaches near your hotel or home base?';
+    return 'What would you like to do next?';
   }
 
   if (missing.length === 1) {
@@ -630,50 +668,64 @@ export function summarizeTripMemory(memoryEntries = []) {
 
 export function buildPersonalizedTripNudge(trip = {}, activityGoals = []) {
   const destination = trip.country || trip.homePoint?.country || '';
-  const hotel = trip.hotel || trip.homePoint?.hotel || '';
-  const tripName = trip.name || '';
   const dates = trip.startDate && trip.endDate
     ? `${trip.startDate} to ${trip.endDate}`
     : '';
-  const destinations = Array.isArray(trip.destinations) ? trip.destinations : [];
   const goals = Array.isArray(activityGoals) && activityGoals.length
     ? activityGoals
     : (Array.isArray(trip.preferences?.interests) ? trip.preferences.interests : []);
-  const preferences = normalizeTripPreferences(trip.preferences);
-  const tripLabel = tripName ? `${tripName}${destination ? ` in ${destination}` : ''}` : destination;
+  const tripLabel = [destination, dates].filter(Boolean).join(' · ');
+  const acknowledgment = tripLabel ? `Got it${destination ? ` — ${destination}` : ''}${dates ? `, ${dates}` : ''}.` : 'Got it.';
+  const interestNote = goals.length ? ` I’ll keep ${goals.join(' and ')} in mind.` : '';
+  const followUp = !dates
+    ? 'What are your travel dates?'
+    : !goals.length
+      ? 'What are you most interested in doing?'
+      : 'Would you like me to find places or start organizing your schedule?';
 
-  const recap = tripLabel
-    ? `I’ve got ${tripLabel} saved${hotel ? `, with ${hotel} as your home base` : ''}${dates ? ` from ${dates}` : ''}.`
-    : `I’m ready to help shape your trip${hotel ? ` around ${hotel}` : ''}${dates ? ` from ${dates}` : ''}.`;
-  const progress = destinations.length
-    ? ` You already have ${destinations.length} destination${destinations.length === 1 ? '' : 's'} saved, so we can build on those instead of starting over.`
-    : ' I don’t have any specific stops saved yet, so I can help you build the plan from the ground up.';
-  const preferenceNotes = [
-    preferences.purpose ? `purpose: ${preferences.purpose}` : '',
-    preferences.pace ? `${preferences.pace} pace` : '',
-    preferences.budget ? `${preferences.budget} budget` : '',
-    ...preferences.accessibilityNeeds,
-    ...preferences.dietaryNeeds,
-    ...preferences.mustSeePlaces.map(place => `must-see: ${place}`)
-  ].filter(Boolean);
-  const knownGoals = [
-    goals.length ? `interests: ${goals.join(', ')}` : '',
-    preferenceNotes.length ? `preferences: ${preferenceNotes.join(', ')}` : ''
-  ].filter(Boolean).join('; ');
-  const knownPreferences = knownGoals ? ` I’ll plan around your ${knownGoals}.` : '';
-  const missing = [];
+  return `${acknowledgment}${interestNote} ${followUp}`;
+}
 
-  if (!dates) missing.push('your dates or how many days you’ll be there');
-  if (!goals.length) missing.push('the kind of trip you want');
+export function isPlaceDiscoveryRequest(message = '') {
+  return /\b(?:find|search|recommend|suggest|show(?:\s+me)?|nearby|where\s+can\s+i|places?\s+to|look\s+up|(?:any|some|more|other|additional)\s+(?:more\s+)?(?:stops?|places?|spots?|ideas?))\b/i.test(String(message || ''));
+}
 
-  const nextStep = missing.length
-    ? ` To make the recommendations fit you, I still need ${missing.join(' and ')}. You can also share a relaxed, balanced, or packed pace, your budget, accessibility or dietary needs, and any must-see places; I’ll remember those for this trip and use them when suggesting places and organizing your schedule.`
-    : ' What would help most next: finding places that match your interests, arranging your saved stops into a day-by-day plan, or adjusting the pace of the trip?';
-  const examples = !goals.length
-    ? ' For example, tell me whether you’re most interested in beaches and downtime, local food, nature and adventure, culture, or a mix.'
+export function filterAlreadySavedPlaces(places = [], destinations = []) {
+  const savedNames = new Set((Array.isArray(destinations) ? destinations : [])
+    .map(destination => String(destination?.name || '').trim().toLocaleLowerCase())
+    .filter(Boolean));
+  const seen = new Set();
+
+  return (Array.isArray(places) ? places : []).filter(place => {
+    const name = String(place?.name || '').trim();
+    const normalized = name.toLocaleLowerCase();
+    if (!name || savedNames.has(normalized) || seen.has(normalized)) return false;
+    seen.add(normalized);
+    return true;
+  });
+}
+
+export function buildPlaceDiscoveryReply(places = [], context = {}) {
+  const options = Array.isArray(places) ? places : [];
+  const country = String(context.country || '').trim();
+  const interests = Array.isArray(context.interests) ? context.interests.filter(Boolean) : [];
+  const locationText = country ? ` in ${country}` : '';
+  const interestText = interests.length ? `, with your interest in ${interests.join(' and ')} in mind` : '';
+
+  if (!options.length) {
+    return `I couldn’t find any new, reliable place listings${locationText} for this search, so I haven’t added anything or made up venue names. Your saved stops are still in your trip; try a specific type of place, such as restaurants, beaches, or museums, and I’ll look for alternatives.`;
+  }
+
+  const names = options.slice(0, 3).map(place => String(place.name || '').trim()).filter(Boolean);
+  const namesText = names.length > 1
+    ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`
+    : names[0];
+  const unverified = options.some(place => place.source === 'assistant_suggestion');
+  const verificationNote = unverified
+    ? ' These are ideas from general knowledge, not live-verified listings, so please check current details before you go.'
     : '';
 
-  return `${recap}${progress}${knownPreferences}${nextStep}${examples}`;
+  return `I found ${options.length} additional option${options.length === 1 ? '' : 's'}${locationText}${interestText}: ${namesText}. I left them off your schedule for now; use “Add to trip” on any you like, or tell me which date you want one planned.${verificationNote}`;
 }
 
 export function buildGoogleMapsUrl(name = '', location = '') {
