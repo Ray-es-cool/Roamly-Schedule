@@ -9,10 +9,10 @@ export const DAYS = [
 ];
 
 const ACTIVITY_MAP = {
-  relaxing: ['relaxing', 'relax', 'rest', 'chill', 'slow', 'beach', 'pool', 'spa', 'lounging'],
-  food: ['food', 'eat', 'restaurant', 'dining', 'brunch', 'coffee', 'drinks'],
+  relaxing: ['relaxing', 'relax', 'rest', 'chill', 'slow', 'beach', 'beaches', 'pool', 'spa', 'lounging'],
+  food: ['food', 'eat', 'restaurant', 'restaurants', 'dining', 'brunch', 'coffee', 'drinks'],
   activity: ['activity', 'adventure', 'explore', 'tour', 'hike', 'adventurous', 'sightseeing'],
-  beach: ['beach', 'shore', 'coast', 'ocean', 'sunbathe', 'snorkel'],
+  beach: ['beach', 'beaches', 'shore', 'coast', 'ocean', 'sunbathe', 'snorkel'],
   nature: ['nature', 'hike', 'trail', 'park', 'garden', 'waterfall'],
   culture: ['museum', 'culture', 'historic', 'art', 'landmark'],
   shopping: ['shopping', 'shop', 'mall', 'store', 'stores', 'boutique', 'retail']
@@ -77,7 +77,7 @@ const NUMBER_WORDS = {
 
 const DATE_DAY_PATTERN = '(?:\\d{1,2}|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|thirteenth|fourteenth|fifteenth|sixteenth|seventeenth|eighteenth|nineteenth|twentieth|twenty[- ]first|twenty[- ]second|twenty[- ]third|twenty[- ]fourth|twenty[- ]fifth|twenty[- ]sixth|twenty[- ]seventh|twenty[- ]eighth|twenty[- ]ninth|thirtieth|thirty[- ]first)';
 
-function parseDateString(dateText = '') {
+function parseDateString(dateText = '', defaultYear = new Date().getFullYear()) {
   const text = String(dateText || '').trim();
   if (!text) return null;
 
@@ -88,7 +88,7 @@ function parseDateString(dateText = '') {
   const month = MONTHS[match[1].toLowerCase()];
   const dayText = match[2].toLowerCase().replace(/-/g, ' ');
   const day = Number(match[2]) || ORDINAL_DAYS[dayText] || 0;
-  const year = Number(match[3] || new Date().getFullYear());
+  const year = Number(match[3] || defaultYear);
 
   if (Number.isNaN(month) || Number.isNaN(day) || Number.isNaN(year)) {
     return null;
@@ -159,7 +159,32 @@ function extractTripDateRange(rawMessage = '', referenceDate = new Date()) {
     if (startDate && endDate && startDate <= endDate) return { startDate, endDate };
   }
 
-  const sameMonthMatch = text.match(new RegExp(`(?:from\\s+|starting\\s+(?:on|in)\\s+|beginning\\s+(?:on|in)\\s+)?(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\\s+(${DATE_DAY_PATTERN})(?:st|nd|rd|th)?(?:,)?\\s*(\\d{4})?\\s*(?:to|through|until|[-–])\\s*(?:(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\\s+)?(${DATE_DAY_PATTERN})(?:st|nd|rd|th)?(?:,)?\\s*(\\d{4})?`, 'i'));
+  const monthNames = 'january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec';
+  const reverseDateOrder = text.match(new RegExp(`(?:from\\s+|starting\\s+(?:on|in)\\s+|beginning\\s+(?:on|in)\\s+)?(${monthNames})\\s+(\\d{4})\\s+(${DATE_DAY_PATTERN})(?:st|nd|rd|th)?\\s*(?:to|through|until|[-–])\\s*(?:(${monthNames})\\s+)?(?:(\\d{4})\\s+)?(${DATE_DAY_PATTERN})(?:st|nd|rd|th)?`, 'i'));
+  if (reverseDateOrder) {
+    const start = parseDateString(`${reverseDateOrder[1]} ${reverseDateOrder[3]} ${reverseDateOrder[2]}`);
+    const endMonth = reverseDateOrder[4] || reverseDateOrder[1];
+    const endYear = reverseDateOrder[5] || reverseDateOrder[2];
+    const end = parseDateString(`${endMonth} ${reverseDateOrder[6]} ${endYear}`);
+    if (start && end && start.iso <= end.iso) {
+      return { startDate: start.iso, endDate: end.iso };
+    }
+  }
+
+  const nextMonthRange = text.match(new RegExp(`(?:from\\s+|starting\\s+(?:on|in)\\s+)?(?:the\\s+)?(\\d{1,2})(?:st|nd|rd|th)?\\s+of\\s+(?:the\\s+)?next\\s+month\\s*(?:to|through|until|[-–])\\s*(?:the\\s+)?(\\d{1,2})(?:st|nd|rd|th)?`, 'i'));
+  if (nextMonthRange) {
+    const firstOfNextMonth = new Date(Date.UTC(referenceDate.getFullYear(), referenceDate.getMonth() + 1, 1));
+    const start = new Date(Date.UTC(firstOfNextMonth.getUTCFullYear(), firstOfNextMonth.getUTCMonth(), Number(nextMonthRange[1])));
+    let end = new Date(Date.UTC(firstOfNextMonth.getUTCFullYear(), firstOfNextMonth.getUTCMonth(), Number(nextMonthRange[2])));
+    if (end < start) {
+      end = new Date(Date.UTC(firstOfNextMonth.getUTCFullYear(), firstOfNextMonth.getUTCMonth() + 1, Number(nextMonthRange[2])));
+    }
+    if (start.getUTCDate() === Number(nextMonthRange[1]) && end.getUTCDate() === Number(nextMonthRange[2])) {
+      return { startDate: start.toISOString().slice(0, 10), endDate: end.toISOString().slice(0, 10) };
+    }
+  }
+
+  const sameMonthMatch = text.match(new RegExp(`(?:from\\s+|starting\\s+(?:on|in)\\s+|beginning\\s+(?:on|in)\\s+)?(${monthNames})\\s+(${DATE_DAY_PATTERN})(?:st|nd|rd|th)?(?:,)?\\s*(\\d{4})?\\s*(?:to|through|until|[-–])\\s*(?:(${monthNames})\\s+)?(${DATE_DAY_PATTERN})(?:st|nd|rd|th)?(?:,)?\\s*(\\d{4})?`, 'i'));
   if (sameMonthMatch) {
     const monthStart = sameMonthMatch[1];
     const year = sameMonthMatch[3] || sameMonthMatch[6] || defaultYear;
@@ -239,7 +264,7 @@ function findMatchingTag(text, tags) {
 
 function getActivityGoals(text) {
   return Object.entries(ACTIVITY_MAP)
-    .filter(([, terms]) => terms.some(term => text.includes(term)))
+    .filter(([, terms]) => terms.some(term => new RegExp(`(?:^|\\W)${term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:$|\\W)`, 'i').test(text)))
     .map(([goal]) => goal);
 }
 
@@ -605,6 +630,29 @@ export function inferTripContext(message = '', referenceDate = new Date()) {
     day: dayMatch ? DAY_ALIASES[dayMatch[0]] : undefined,
     tripDates: tripDates || undefined
   };
+}
+
+export function inferTripContextFromHistory(chatHistory = [], referenceDate = new Date()) {
+  const userEntries = (Array.isArray(chatHistory) ? chatHistory : [])
+    .filter(entry => entry?.type === 'user' && typeof entry.text === 'string');
+  const combined = {
+    hotel: '',
+    stayLocation: '',
+    stayLengthDays: undefined,
+    activityGoals: [],
+    tripDates: undefined
+  };
+
+  for (const entry of userEntries) {
+    const context = inferTripContext(entry.text, referenceDate);
+    if (context.hotel) combined.hotel = context.hotel;
+    if (context.stayLocation) combined.stayLocation = context.stayLocation;
+    if (context.stayLengthDays) combined.stayLengthDays = context.stayLengthDays;
+    if (context.activityGoals.length) combined.activityGoals = context.activityGoals;
+    if (context.tripDates) combined.tripDates = context.tripDates;
+  }
+
+  return combined;
 }
 
 export function assignActivityToDay(schedule = {}, day, activityGoals = []) {

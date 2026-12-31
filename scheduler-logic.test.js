@@ -4,6 +4,7 @@ import fs from 'node:fs';
 
 import {
   inferTripContext,
+  inferTripContextFromHistory,
   inferTripPreferences,
   mergeTripPreferences,
   normalizeTripPreferences,
@@ -72,6 +73,34 @@ test('inferTripContext rolls a yearless December-to-January trip into the next y
   );
 
   assert.deepEqual(result.tripDates, { startDate: '2026-12-30', endDate: '2027-01-02' });
+});
+
+test('inferTripContext understands month-year-day wording and relative next month', () => {
+  const explicit = inferTripContext(
+    'I will be staying from dec 2027 5 to dec 2027 7',
+    new Date('2026-12-31T12:00:00Z')
+  );
+  const relative = inferTripContext(
+    'I will be staying from the 5th of the next month to the 6',
+    new Date('2026-12-31T12:00:00Z')
+  );
+
+  assert.deepEqual(explicit.tripDates, { startDate: '2027-12-05', endDate: '2027-12-07' });
+  assert.deepEqual(relative.tripDates, { startDate: '2027-01-05', endDate: '2027-01-06' });
+});
+
+test('inferTripContextFromHistory recovers the latest dates and interests while retaining earlier hotel details', () => {
+  const context = inferTripContextFromHistory([
+    { type: 'user', text: 'I will be staying at the Marriott Hotel in Guyana from the 5th of the next month to the 6' },
+    { type: 'ai', text: 'I have updated your trip.' },
+    { type: 'user', text: 'I love trying local food and restaurants.' },
+    { type: 'user', text: 'scrap that; I will be staying from dec 2027 5 to dec 2027 7' }
+  ], new Date('2026-12-31T12:00:00Z'));
+
+  assert.equal(context.hotel, 'Marriott Hotel');
+  assert.equal(context.stayLocation, 'Guyana');
+  assert.deepEqual(context.tripDates, { startDate: '2027-12-05', endDate: '2027-12-07' });
+  assert.deepEqual(context.activityGoals, ['food']);
 });
 
 test('New Year requests advance stale January trip dates to the upcoming year', () => {
@@ -162,6 +191,10 @@ test('inferTripContext extracts common conversational food interests', () => {
   const result = inferTripContext('I love trying local breakfast and coffee spots.');
 
   assert.ok(result.activityGoals.includes('food'));
+
+  const restaurants = inferTripContext('I want to try local food and restaurants.');
+  assert.ok(restaurants.activityGoals.includes('food'));
+  assert.ok(!restaurants.activityGoals.includes('relaxing'));
 });
 
 test('normalizeAssistantActions validates and constrains supported site operations', () => {

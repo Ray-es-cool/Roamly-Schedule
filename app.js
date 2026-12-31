@@ -1450,6 +1450,12 @@ function applyAIActions(actions) {
 
   actions = normalizeAssistantActions(actions);
 
+  const setupActionOrder = { SET_HOTEL: 0, SET_TRIP_DATES: 1, SET_PREFERENCES: 2 };
+  actions = actions
+    .map((action, index) => ({ action, index }))
+    .sort((a, b) => (setupActionOrder[a.action.type] ?? 3) - (setupActionOrder[b.action.type] ?? 3) || a.index - b.index)
+    .map(item => item.action);
+
   ensureTripStructure();
 
   actions.forEach(action => {

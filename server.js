@@ -7,6 +7,7 @@ import fs from "fs";
 import { fileURLToPath } from "url";
 import {
     inferTripContext,
+    inferTripContextFromHistory,
     buildFollowUpQuestion,
     assignActivityToDay,
     rankPlaces,
@@ -326,8 +327,17 @@ function buildLocalRoamlyReply(message, scheduleData = {}) {
         .filter(entry => entry?.type === 'ai')
         .map(entry => entry.text);
     const tripContext = inferTripContext(text);
-    if (!tripContext.tripDates) {
-        tripContext.tripDates = inferUpcomingNewYearDates(scheduleData, text) || undefined;
+    const historyContext = inferTripContextFromHistory(scheduleData.chatHistory);
+    tripContext.hotel ||= historyContext.hotel;
+    tripContext.stayLocation ||= historyContext.stayLocation;
+    tripContext.stayLengthDays ||= historyContext.stayLengthDays;
+    tripContext.activityGoals = tripContext.activityGoals.length
+        ? tripContext.activityGoals
+        : historyContext.activityGoals;
+    tripContext.tripDates ||= historyContext.tripDates;
+    const upcomingNewYearDates = inferUpcomingNewYearDates({ ...scheduleData, ...historyContext }, text);
+    if (upcomingNewYearDates) {
+        tripContext.tripDates = upcomingNewYearDates;
     }
     const preferenceUpdates = inferTripPreferences(text);
     const effectiveTrip = {
@@ -726,10 +736,22 @@ app.post("/api/roamly-jr", async (req, res) => {
         }
 
         const tripContext = inferTripContext(message);
-        if (!tripContext.tripDates) {
-            tripContext.tripDates = inferUpcomingNewYearDates(scheduleData || {}, message) || undefined;
+        const historyContext = inferTripContextFromHistory(scheduleData?.chatHistory);
+        tripContext.hotel ||= historyContext.hotel;
+        tripContext.stayLocation ||= historyContext.stayLocation;
+        tripContext.stayLengthDays ||= historyContext.stayLengthDays;
+        tripContext.activityGoals = tripContext.activityGoals.length
+            ? tripContext.activityGoals
+            : historyContext.activityGoals;
+        tripContext.tripDates ||= historyContext.tripDates;
+        const upcomingNewYearDates = inferUpcomingNewYearDates({ ...(scheduleData || {}), ...historyContext }, message);
+        if (upcomingNewYearDates) {
+            tripContext.tripDates = upcomingNewYearDates;
         }
         const preferenceUpdates = inferTripPreferences(message);
+        if (!Object.keys(preferenceUpdates).length && historyContext.activityGoals.length) {
+            preferenceUpdates.interests = historyContext.activityGoals;
+        }
         const tripSetup = getMissingTripSetup(scheduleData || {}, tripContext);
         const needsTripSetupForPlanning = isTripPlanningRequest(message)
             || /\b(add|find|search|show|recommend|suggest|schedule|itinerary|nearby|must[- ]see)\b/i.test(message);
@@ -807,7 +829,9 @@ ${message}
 `;
 
         const isDiscoveryRequest = isPlaceDiscoveryRequest(message);
-        const liveResearch = isDiscoveryRequest
+        const needsStopsForPlan = isTripPlanningRequest(message)
+            && !(Array.isArray(scheduleData?.destinations) && scheduleData.destinations.length);
+        const liveResearch = isDiscoveryRequest || needsStopsForPlan
             ? await researchPlacesForTrip(message, tripContext, {
                 ...(scheduleData || {}),
                 preferences: mergeTripPreferences(scheduleData?.preferences, preferenceUpdates)
@@ -878,17 +902,26 @@ ${message}
             preferences: mergeTripPreferences(scheduleData?.preferences, preferenceUpdates)
         };
         const requestedPlan = isTripPlanningRequest(message)
-            ? buildRequestedTripPlan(message, planningTrip, isDiscoveryRequest ? liveResearch : [])
+            ? buildRequestedTripPlan(message, planningTrip, needsStopsForPlan ? liveResearch : [])
             : [];
 
         if (tripContext.tripDates?.startDate && tripContext.tripDates?.endDate
             && (tripContext.tripDates.startDate !== scheduleData?.startDate
                 || tripContext.tripDates.endDate !== scheduleData?.endDate)) {
             result.actions = result.actions.filter(action => action?.type !== 'SET_TRIP_DATES');
-            result.actions.push({
+            result.actions.unshift({
                 type: 'SET_TRIP_DATES',
                 startDate: tripContext.tripDates.startDate,
                 endDate: tripContext.tripDates.endDate
+            });
+        }
+
+        if (tripContext.stayLocation && tripContext.stayLocation !== (scheduleData?.country || scheduleData?.homePoint?.country)) {
+            result.actions = result.actions.filter(action => action?.type !== 'SET_HOTEL');
+            result.actions.unshift({
+                type: 'SET_HOTEL',
+                hotel: tripContext.hotel || scheduleData?.hotel || scheduleData?.homePoint?.hotel || '',
+                country: tripContext.stayLocation
             });
         }
 
@@ -897,8 +930,8 @@ ${message}
             if (requestedPlan.length) {
                 result.actions.push({ type: 'SMART_SCHEDULE', plan: requestedPlan });
                 const planMessage = `I’ve placed ${requestedPlan.length} stop${requestedPlan.length === 1 ? '' : 's'} into your ${planningTrip.startDate} to ${planningTrip.endDate} schedule.`;
-                result.reply = isDiscoveryRequest && liveResearch.length
-                    ? `I found ${liveResearch.length} new option${liveResearch.length === 1 ? '' : 's'} and added ${requestedPlan.length} stop${requestedPlan.length === 1 ? '' : 's'} to your schedule. ${planMessage}`
+                result.reply = needsStopsForPlan && liveResearch.length
+                    ? `I found and scheduled ${requestedPlan.length} verified stop${requestedPlan.length === 1 ? '' : 's'} for your trip. ${planMessage}`
                     : `${planMessage} You can ask me to move a stop, change its time, or adjust the pace.`;
             } else if (!isDiscoveryRequest || !research.length) {
                 result.reply = 'I can organize the trip, but there are no saved or verified stops to schedule yet. Ask me to find places that match your interests first.';
