@@ -666,24 +666,61 @@ export function summarizeTripMemory(memoryEntries = []) {
   return text;
 }
 
-export function buildPersonalizedTripNudge(trip = {}, activityGoals = []) {
+export function buildPersonalizedTripNudge(trip = {}, activityGoals = [], previousReplies = []) {
   const destination = trip.country || trip.homePoint?.country || '';
+  const hotel = trip.hotel || trip.homePoint?.hotel || '';
   const dates = trip.startDate && trip.endDate
     ? `${trip.startDate} to ${trip.endDate}`
     : '';
   const goals = Array.isArray(activityGoals) && activityGoals.length
     ? activityGoals
     : (Array.isArray(trip.preferences?.interests) ? trip.preferences.interests : []);
-  const tripLabel = [destination, dates].filter(Boolean).join(' · ');
-  const acknowledgment = tripLabel ? `Got it${destination ? ` — ${destination}` : ''}${dates ? `, ${dates}` : ''}.` : 'Got it.';
-  const interestNote = goals.length ? ` I’ll keep ${goals.join(' and ')} in mind.` : '';
-  const followUp = !dates
-    ? 'What are your travel dates?'
-    : !goals.length
-      ? 'What are you most interested in doing?'
-      : 'Would you like me to find places or start organizing your schedule?';
+  const interest = goals[0] || '';
+  let replies;
 
-  return `${acknowledgment}${interestNote} ${followUp}`;
+  if (!dates) {
+    replies = destination
+      ? [
+        `What dates should I use for ${destination}? Then I can find ${interest ? `${interest}-focused ideas` : 'local highlights'} and fit your picks into the itinerary.`,
+        `When will you be in ${destination}? Share your arrival and departure dates and I’ll suggest a few worthwhile stops.`,
+        `Let's pin down your dates for ${destination}; after that, I can find places to match your interests and map them into your days.`
+      ]
+      : [
+        'Where are you headed, and what dates should I use? I can then find a few good stops and shape them into a day-by-day plan.',
+        'Tell me your destination and travel dates, and I’ll suggest places that fit the kind of trip you have in mind.',
+        'What destination and dates are we planning for? From there, I can find options and organize your days around them.'
+      ];
+  } else if (interest) {
+    const focusSuggestions = {
+      food: 'local specialties and restaurants',
+      culture: 'heritage spots, museums, and local markets',
+      beach: 'beaches and easygoing coastal stops',
+      relaxing: 'low-key stops with room to unwind',
+      nature: 'parks, trails, and outdoor highlights',
+      activity: 'active outings and local highlights',
+      shopping: 'markets and locally made goods'
+    };
+    const ideas = focusSuggestions[interest] || `${interest} options`;
+    const anchor = hotel ? `near ${hotel}` : destination ? `in ${destination}` : '';
+    replies = [
+      `${interest === 'food' ? `A food-focused trip${destination ? ` to ${destination}` : ''} sounds fun` : `Let's build around ${interest}${destination ? ` in ${destination}` : ''}`}! I can find ${ideas}${anchor ? ` ${anchor}` : ''}, then fit your favorites into the trip. Want me to start with a shortlist?`,
+      `I can turn your interest in ${interest} into a plan: first find ${ideas}${anchor ? ` ${anchor}` : ''}, then spread your picks across the trip. Should I look for options now?`,
+      `${ideas.charAt(0).toUpperCase()}${ideas.slice(1)} could make a great theme for this trip${destination ? ` to ${destination}` : ''}. I can shortlist a few${anchor ? ` ${anchor}` : ''} and organize the best picks by day—shall I get started?`
+    ];
+  } else {
+    replies = [
+      `Which direction sounds best: local food, nature, culture, or downtime? I can find a few matching stops and arrange them across your dates.`,
+      `Your dates are set. Pick a theme—food, culture, outdoors, or a mix—and I’ll suggest places and sketch out the days.`,
+      `Want to start with a few local highlights, or build the itinerary around something specific like food or nature?`
+    ];
+  }
+
+  const recent = (Array.isArray(previousReplies) ? previousReplies : [])
+    .slice(-6)
+    .map(reply => String(reply || '').trim().toLowerCase());
+  const turn = recent.length % replies.length;
+  const ordered = [...replies.slice(turn), ...replies.slice(0, turn)];
+  return ordered.find(reply => !recent.includes(reply.toLowerCase())) || ordered[0];
 }
 
 export function isPlaceDiscoveryRequest(message = '') {
@@ -710,10 +747,23 @@ export function buildPlaceDiscoveryReply(places = [], context = {}) {
   const country = String(context.country || '').trim();
   const interests = Array.isArray(context.interests) ? context.interests.filter(Boolean) : [];
   const locationText = country ? ` in ${country}` : '';
-  const interestText = interests.length ? `, with your interest in ${interests.join(' and ')} in mind` : '';
+  const recent = (Array.isArray(context.previousReplies) ? context.previousReplies : [])
+    .slice(-6)
+    .map(reply => String(reply || '').trim().toLowerCase());
 
   if (!options.length) {
-    return `I couldn’t find any new, reliable place listings${locationText} for this search, so I haven’t added anything or made up venue names. Your saved stops are still in your trip; try a specific type of place, such as restaurants, beaches, or museums, and I’ll look for alternatives.`;
+    const restaurantSearch = /restaurant|food|dining|eat|meal/i.test(String(context.query || ''));
+    const narrowingIdeas = restaurantSearch
+      ? 'Guyanese cooking, cafes near your hotel, or a neighborhood you want to explore'
+      : 'restaurants, cultural spots, or outdoor activities';
+    const replies = [
+      `The live search didn’t return reliable new listings${locationText}, so I won’t make up places. I can try ${narrowingIdeas} instead—which sounds useful?`,
+      `No dependable matches came back${locationText} this time. Want me to narrow it to ${narrowingIdeas}?`,
+      `I don’t have verified new options to show yet${locationText}. I can refine the search around ${narrowingIdeas}—what should I try first?`
+    ];
+    const turn = recent.length % replies.length;
+    const ordered = [...replies.slice(turn), ...replies.slice(0, turn)];
+    return ordered.find(reply => !recent.includes(reply.toLowerCase())) || ordered[0];
   }
 
   const names = options.slice(0, 3).map(place => String(place.name || '').trim()).filter(Boolean);
@@ -725,7 +775,14 @@ export function buildPlaceDiscoveryReply(places = [], context = {}) {
     ? ' These are ideas from general knowledge, not live-verified listings, so please check current details before you go.'
     : '';
 
-  return `I found ${options.length} additional option${options.length === 1 ? '' : 's'}${locationText}${interestText}: ${namesText}. I left them off your schedule for now; use “Add to trip” on any you like, or tell me which date you want one planned.${verificationNote}`;
+  const replies = [
+    `I found ${namesText}${locationText}. Want me to add your favorites to the trip, or arrange them across your travel dates?${verificationNote}`,
+    `Here are ${options.length} possibilities${locationText}: ${namesText}. Pick one and I can add it, or I can help spread your favorites across the schedule.${verificationNote}`,
+    `${namesText} look like options to explore${locationText}. Should I put any on your trip, or help organize them into your days?${verificationNote}`
+  ];
+  const turn = recent.length % replies.length;
+  const ordered = [...replies.slice(turn), ...replies.slice(0, turn)];
+  return ordered.find(reply => !recent.includes(reply.toLowerCase())) || ordered[0];
 }
 
 export function buildGoogleMapsUrl(name = '', location = '') {

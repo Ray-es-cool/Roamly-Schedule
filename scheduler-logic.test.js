@@ -172,16 +172,28 @@ test('place recommendations exclude existing and duplicate stops', () => {
   assert.deepEqual(places.map(place => place.name), ['Blue Bay Beach']);
 });
 
-test('place discovery reply names actual options and explains how to add them', () => {
+test('place discovery reply names options and offers to organize favorites', () => {
   const reply = buildPlaceDiscoveryReply([
     { name: 'Harbor Cafe' },
     { name: 'Garden Walk' }
   ], { country: 'Guyana', interests: ['food'] });
 
-  assert.match(reply, /2 additional options/i);
+  assert.match(reply, /found|options|possibilities/i);
   assert.match(reply, /Guyana/i);
   assert.match(reply, /Harbor Cafe and Garden Walk/i);
-  assert.match(reply, /Add to trip/i);
+  assert.match(reply, /organize|schedule|add/i);
+});
+
+test('empty restaurant search suggests useful ways to refine the search', () => {
+  const reply = buildPlaceDiscoveryReply([], {
+    country: 'Guyana',
+    query: 'Can you find restaurants?',
+    previousReplies: ['No dependable matches came back in Guyana this time. Want me to narrow it to Guyanese cooking, cafes near your hotel, or a neighborhood you want to explore?']
+  });
+
+  assert.match(reply, /Guyanese cooking|cafes near your hotel/i);
+  assert.match(reply, /won’t make up|verified|reliable/i);
+  assert.doesNotMatch(reply, /beaches, or museums/i);
 });
 
 test('inferTripPreferences captures explicit trip pace, budget, access, diet, and must-sees', () => {
@@ -291,15 +303,16 @@ test('summarizeTripMemory keeps a compact recall snapshot', () => {
   assert.match(summary, /Guyana/i);
 });
 
-test('buildPersonalizedTripNudge briefly acknowledges the trip and asks only for dates', () => {
+test('buildPersonalizedTripNudge asks for missing dates without a canned acknowledgment', () => {
   const reply = buildPersonalizedTripNudge({ country: 'Curaçao' });
 
   assert.match(reply, /Curaçao/i);
   assert.match(reply, /dates|days/i);
-  assert.ok(reply.length < 100);
+  assert.doesNotMatch(reply, /^Got it/i);
+  assert.ok(reply.length < 150);
 });
 
-test('buildPersonalizedTripNudge recognizes existing dates, interests, and destinations without repeating malformed trip titles', () => {
+test('buildPersonalizedTripNudge suggests a concrete next step without recapping unchanged trip facts', () => {
   const reply = buildPersonalizedTripNudge({
     name: 'ggggggguyyyyyyyaaaaaana',
     country: 'Curaçao',
@@ -311,28 +324,32 @@ test('buildPersonalizedTripNudge recognizes existing dates, interests, and desti
 
   assert.match(reply, /Curaçao/i);
   assert.doesNotMatch(reply, /ggggggguyyyyyyyaaaaaana/i);
-  assert.match(reply, /2027-02-01 to 2027-02-05/i);
-  assert.match(reply, /beach and food/i);
-  assert.doesNotMatch(reply, /destination.*saved|home base/i);
+  assert.match(reply, /beach/i);
+  assert.match(reply, /shortlist|organize|schedule/i);
+  assert.doesNotMatch(reply, /2027-02-01|2027-02-05|destination.*saved|home base/i);
   assert.ok(reply.length < 180);
 });
 
-test('buildPersonalizedTripNudge recalls saved traveler preferences', () => {
+test('buildPersonalizedTripNudge recommends relevant food ideas near the hotel', () => {
   const reply = buildPersonalizedTripNudge({
-    country: 'Curaçao',
-    preferences: {
-      pace: 'relaxed',
-      budget: 'budget-conscious',
-      accessibilityNeeds: ['step-free routes'],
-      dietaryNeeds: ['vegan'],
-      mustSeePlaces: ['Blue Lagoon'],
-      interests: ['beach']
-    }
-  });
+    country: 'Guyana',
+    hotel: 'Marriott',
+    startDate: '2027-01-01',
+    endDate: '2027-01-06'
+  }, ['food']);
 
-  assert.match(reply, /Curaçao/i);
-  assert.match(reply, /dates/i);
-  assert.ok(reply.length < 100);
+  assert.match(reply, /food/i);
+  assert.match(reply, /restaurants near Marriott/i);
+  assert.match(reply, /organize|fit your favorites/i);
+  assert.doesNotMatch(reply, /Got it/i);
+});
+
+test('personalized nudges rotate their wording across turns', () => {
+  const trip = { country: 'Guyana', startDate: '2027-01-01', endDate: '2027-01-06' };
+  const first = buildPersonalizedTripNudge(trip, ['food']);
+  const second = buildPersonalizedTripNudge(trip, ['food'], [first]);
+
+  assert.notEqual(second, first);
 });
 
 test('resolveTripDayKey maps weekday names to the correct date inside the trip window', () => {
